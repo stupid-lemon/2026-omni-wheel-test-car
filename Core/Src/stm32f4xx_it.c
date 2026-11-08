@@ -6,13 +6,12 @@
   ******************************************************************************
   * @attention
   *
-  * <h2><center>&copy; Copyright (c) 2021 STMicroelectronics.
-  * All rights reserved.</center></h2>
+  * Copyright (c) 2026 STMicroelectronics.
+  * All rights reserved.
   *
-  * This software component is licensed by ST under Ultimate Liberty license
-  * SLA0044, the "License"; You may not use this file except in compliance with
-  * the License. You may obtain a copy of the License at:
-  *                             www.st.com/SLA0044
+  * This software is licensed under terms that can be found in the LICENSE file
+  * in the root directory of this software component.
+  * If no LICENSE file comes with this software, it is provided AS-IS.
   *
   ******************************************************************************
   */
@@ -23,12 +22,6 @@
 #include "stm32f4xx_it.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "controller.h"
-#include "imu.h"
-#include "dji_motor.h"
-#include "dm_motor.h"
-#include "communicate.h"
-#include "board_communicate.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -43,36 +36,7 @@
 
 /* Private macro -------------------------------------------------------------*/
 /* USER CODE BEGIN PM */
-#define __MY_UART_CLEAR_IDLE_FLAG(__UART__) \
-do { \
-  /* read SR then DR will clean idle flag */ \
-  __IO uint32_t tmpreg = 0x00U; \
-  tmpreg = (__UART__)->SR; \
-  tmpreg = (__UART__)->DR; \
-  UNUSED(tmpreg); \
-} while(0)
 
-#define __MY_USART3_DMA_PAUSE_RX() \
-do { \
-  /* disable USART DMA receiver */ \
-  USART3->CR3 &= ~USART_CR3_DMAR; \
-  /* disable DMA stream */ \
-  DMA1_Stream1->CR &= ~DMA_SxCR_EN; \
-} while (0)
-
-#define __MY_USART3_DMA_RESET_RX() \
-do { \
-  /* reset number of data register */ \
-  DMA1_Stream1->NDTR = 40; \
-  /* ensure destination pointer */ \
-  DMA1_Stream1->M0AR = (uint32_t) rc_buf; \
-  /* clear all IT flags of the DMA stream */ \
-  DMA1->LIFCR |= 0x00000f40UL; \
-  /* enable DMA stream */ \
-  DMA1_Stream1->CR |= DMA_SxCR_EN; \
-  /* enable USART DMA receiver */ \
-  USART3->CR3 |= USART_CR3_DMAR; \
-} while (0)
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
@@ -96,7 +60,6 @@ extern CAN_HandleTypeDef hcan1;
 extern CAN_HandleTypeDef hcan2;
 extern DMA_HandleTypeDef hdma_spi1_rx;
 extern DMA_HandleTypeDef hdma_spi1_tx;
-extern TIM_HandleTypeDef htim8;
 extern DMA_HandleTypeDef hdma_usart1_rx;
 extern DMA_HandleTypeDef hdma_usart1_tx;
 extern DMA_HandleTypeDef hdma_usart3_rx;
@@ -105,7 +68,7 @@ extern DMA_HandleTypeDef hdma_usart6_tx;
 extern UART_HandleTypeDef huart1;
 extern UART_HandleTypeDef huart3;
 extern UART_HandleTypeDef huart6;
-extern TIM_HandleTypeDef htim14;
+extern TIM_HandleTypeDef htim7;
 
 /* USER CODE BEGIN EV */
 
@@ -123,7 +86,7 @@ void NMI_Handler(void)
 
   /* USER CODE END NonMaskableInt_IRQn 0 */
   /* USER CODE BEGIN NonMaskableInt_IRQn 1 */
-  while (1)
+   while (1)
   {
   }
   /* USER CODE END NonMaskableInt_IRQn 1 */
@@ -217,7 +180,7 @@ void EXTI0_IRQHandler(void)
   /* USER CODE BEGIN EXTI0_IRQn 0 */
 
   /* USER CODE END EXTI0_IRQn 0 */
-  HAL_GPIO_EXTI_IRQHandler(GPIO_PIN_0);
+  HAL_GPIO_EXTI_IRQHandler(KEY_Pin);
   /* USER CODE BEGIN EXTI0_IRQn 1 */
 
   /* USER CODE END EXTI0_IRQn 1 */
@@ -231,7 +194,7 @@ void EXTI3_IRQHandler(void)
   /* USER CODE BEGIN EXTI3_IRQn 0 */
 
   /* USER CODE END EXTI3_IRQn 0 */
-  HAL_GPIO_EXTI_IRQHandler(GPIO_PIN_3);
+  HAL_GPIO_EXTI_IRQHandler(IST8310_DRDY_Pin);
   /* USER CODE BEGIN EXTI3_IRQn 1 */
 
   /* USER CODE END EXTI3_IRQn 1 */
@@ -245,7 +208,7 @@ void EXTI4_IRQHandler(void)
   /* USER CODE BEGIN EXTI4_IRQn 0 */
 
   /* USER CODE END EXTI4_IRQn 0 */
-  HAL_GPIO_EXTI_IRQHandler(GPIO_PIN_4);
+  HAL_GPIO_EXTI_IRQHandler(ACCEL_INT_Pin);
   /* USER CODE BEGIN EXTI4_IRQn 1 */
 
   /* USER CODE END EXTI4_IRQn 1 */
@@ -271,42 +234,26 @@ void DMA1_Stream1_IRQHandler(void)
 void CAN1_RX0_IRQHandler(void)
 {
   /* USER CODE BEGIN CAN1_RX0_IRQn 0 */
-  uint16_t StdId;
-  uint8_t FMI;
-  uint8_t motorId;
-  
-  if ((CAN1->IER & CAN_IT_RX_FIFO0_MSG_PENDING) != 0U) {
-    /* Check if message is still pending */
-    if ((CAN1->RF0R & CAN_RF0R_FMP0) != 0U) {
-      StdId = (CAN1->sFIFOMailBox[0].RIR >> CAN_TI0R_STID_Pos) & 0x7ff;
-      /* let filter match index decide what to do */
-      FMI = (CAN1->sFIFOMailBox[0].RDTR >> CAN_RDT0R_FMI_Pos) & 0xff;
-      switch (FMI) {
-        case 0: /* first filter is for DJI motor */
-					if (StdId >= 0x0400) {
-						comm_receiver(StdId, (uint8_t*) &CAN1->sFIFOMailBox[0].RDLR);
-				  }
-					else if(StdId < 0x100) {
-						DMMotor_ESCDataUnpack(USE_CAN1, (uint8_t*) &CAN1->sFIFOMailBox[0].RDLR);
-					}
-					else{
-						motorId = StdId - ESC_BASE_ID;
-						if (motorId > 12) break;
-						DJIMotor_ESCDataUnpack((uint8_t*) &CAN1->sFIFOMailBox[0].RDLR, CAN1_Motors + motorId);
-					}
-          break;
-      }
-      /* release Rx FIFO 0 */
-      SET_BIT(CAN1->RF0R, CAN_RF0R_RFOM0);
-      /* preemptive exit */
-      return;
-    }
-  }
+
   /* USER CODE END CAN1_RX0_IRQn 0 */
   HAL_CAN_IRQHandler(&hcan1);
   /* USER CODE BEGIN CAN1_RX0_IRQn 1 */
 
   /* USER CODE END CAN1_RX0_IRQn 1 */
+}
+
+/**
+  * @brief This function handles CAN1 SCE interrupt.
+  */
+void CAN1_SCE_IRQHandler(void)
+{
+  /* USER CODE BEGIN CAN1_SCE_IRQn 0 */
+
+  /* USER CODE END CAN1_SCE_IRQn 0 */
+  HAL_CAN_IRQHandler(&hcan1);
+  /* USER CODE BEGIN CAN1_SCE_IRQn 1 */
+
+  /* USER CODE END CAN1_SCE_IRQn 1 */
 }
 
 /**
@@ -317,7 +264,7 @@ void EXTI9_5_IRQHandler(void)
   /* USER CODE BEGIN EXTI9_5_IRQn 0 */
 
   /* USER CODE END EXTI9_5_IRQn 0 */
-  HAL_GPIO_EXTI_IRQHandler(GPIO_PIN_5);
+  HAL_GPIO_EXTI_IRQHandler(GYRO_INT_Pin);
   /* USER CODE BEGIN EXTI9_5_IRQn 1 */
 
   /* USER CODE END EXTI9_5_IRQn 1 */
@@ -329,14 +276,7 @@ void EXTI9_5_IRQHandler(void)
 void USART1_IRQHandler(void)
 {
   /* USER CODE BEGIN USART1_IRQn 0 */
-	
-	if ((USART1->SR & UART_FLAG_IDLE) && (USART1->CR1 & UART_IT_IDLE & UART_IT_MASK)) {
-		/* clear flag */
-		__MY_UART_CLEAR_IDLE_FLAG(USART1);
-		HAL_UART_IdleCallback(&huart1);
-		return;
-	}
-	
+
   /* USER CODE END USART1_IRQn 0 */
   HAL_UART_IRQHandler(&huart1);
   /* USER CODE BEGIN USART1_IRQn 1 */
@@ -350,27 +290,6 @@ void USART1_IRQHandler(void)
 void USART3_IRQHandler(void)
 {
   /* USER CODE BEGIN USART3_IRQn 0 */
-	if ((USART3->SR & UART_FLAG_IDLE) && (USART3->CR1 & UART_IT_IDLE & UART_IT_MASK)) {
-    /* clear flag */
-    __MY_UART_CLEAR_IDLE_FLAG(USART3);
-		if(control.signalSource == SIGNAL_CONTROLLER){
-			// For controller doesn't packed in protocol, hence we can directly process them
-			if (DMA1_Stream1->CR & DMA_SxCR_EN) {
-				__MY_USART3_DMA_PAUSE_RX();
-				if (DMA1_Stream1->NDTR == RC_BUF_SIZE - 18) {
-					_lastRCPacketTime = HAL_GetTick();
-					notifyRCDataUnpacker();
-				}
-				__MY_USART3_DMA_RESET_RX();
-			}else{
-				HAL_UART_Abort(&huart3);
-				HAL_UART_Receive_DMA(&huart3,(uint8_t *)rc_buf,RC_BUF_SIZE);
-			}
-		}
-	else // For video transmitter, we can verify the packet by protocol, so we process it with comm
-		HAL_UART_IdleCallback(&huart3);
-    return;
-  }
 
   /* USER CODE END USART3_IRQn 0 */
   HAL_UART_IRQHandler(&huart3);
@@ -380,18 +299,31 @@ void USART3_IRQHandler(void)
 }
 
 /**
-  * @brief This function handles TIM8 trigger and commutation interrupts and TIM14 global interrupt.
+  * @brief This function handles TIM7 global interrupt.
   */
-void TIM8_TRG_COM_TIM14_IRQHandler(void)
+void TIM7_IRQHandler(void)
 {
-  /* USER CODE BEGIN TIM8_TRG_COM_TIM14_IRQn 0 */
+  /* USER CODE BEGIN TIM7_IRQn 0 */
 
-  /* USER CODE END TIM8_TRG_COM_TIM14_IRQn 0 */
-  HAL_TIM_IRQHandler(&htim8);
-  HAL_TIM_IRQHandler(&htim14);
-  /* USER CODE BEGIN TIM8_TRG_COM_TIM14_IRQn 1 */
+  /* USER CODE END TIM7_IRQn 0 */
+  HAL_TIM_IRQHandler(&htim7);
+  /* USER CODE BEGIN TIM7_IRQn 1 */
 
-  /* USER CODE END TIM8_TRG_COM_TIM14_IRQn 1 */
+  /* USER CODE END TIM7_IRQn 1 */
+}
+
+/**
+  * @brief This function handles DMA2 stream0 global interrupt.
+  */
+void DMA2_Stream0_IRQHandler(void)
+{
+  /* USER CODE BEGIN DMA2_Stream0_IRQn 0 */
+
+  /* USER CODE END DMA2_Stream0_IRQn 0 */
+  HAL_DMA_IRQHandler(&hdma_spi1_rx);
+  /* USER CODE BEGIN DMA2_Stream0_IRQn 1 */
+
+  /* USER CODE END DMA2_Stream0_IRQn 1 */
 }
 
 /**
@@ -414,13 +346,9 @@ void DMA2_Stream1_IRQHandler(void)
 void DMA2_Stream2_IRQHandler(void)
 {
   /* USER CODE BEGIN DMA2_Stream2_IRQn 0 */
-	DMA2_Stream2_IRQHandler_IMU();
-	return; // Prevent warning when statement below is uncommented
-	// ==============================ALERT===================================
-	// Comment the MX code below after each time generating code in CubeMX!!!
-	// ======================================================================
+
   /* USER CODE END DMA2_Stream2_IRQn 0 */
-  HAL_DMA_IRQHandler(&hdma_spi1_rx);
+  HAL_DMA_IRQHandler(&hdma_usart1_rx);
   /* USER CODE BEGIN DMA2_Stream2_IRQn 1 */
 
   /* USER CODE END DMA2_Stream2_IRQn 1 */
@@ -446,42 +374,26 @@ void DMA2_Stream3_IRQHandler(void)
 void CAN2_RX0_IRQHandler(void)
 {
   /* USER CODE BEGIN CAN2_RX0_IRQn 0 */
-  uint16_t StdId;
-  uint8_t FMI;
-  uint8_t motorId;
-  
-  if ((CAN2->IER & CAN_IT_RX_FIFO0_MSG_PENDING) != 0U) {
-    /* Check if message is still pending */
-    if ((CAN2->RF0R & CAN_RF0R_FMP0) != 0U) {
-      StdId = (CAN2->sFIFOMailBox[0].RIR >> CAN_TI0R_STID_Pos) & 0x7ff;
-      /* let filter match index decide what to do */
-      FMI = (CAN2->sFIFOMailBox[0].RDTR >> CAN_RDT0R_FMI_Pos) & 0xff;
-      switch (FMI) {
-        case 0: /* first filter is for DJI motor */
-					if (StdId >= 0x0400) {
-						comm_receiver(StdId, (uint8_t*) &CAN2->sFIFOMailBox[0].RDLR);
-				  }
-          else if(StdId < 0x100) {
-					  DMMotor_ESCDataUnpack(USE_CAN2, (uint8_t*) &CAN2->sFIFOMailBox[0].RDLR);
-					}
-					else {
-						motorId = StdId - ESC_BASE_ID;
-            if (motorId > 12) break;
-						DJIMotor_ESCDataUnpack((uint8_t*) &CAN2->sFIFOMailBox[0].RDLR, CAN2_Motors + motorId);
-          }
-          break;
-      }
-      /* release Rx FIFO 0 */
-      SET_BIT(CAN2->RF0R, CAN_RF0R_RFOM0);
-      /* preemptive exit */
-      return;
-    }
-  }
+
   /* USER CODE END CAN2_RX0_IRQn 0 */
   HAL_CAN_IRQHandler(&hcan2);
   /* USER CODE BEGIN CAN2_RX0_IRQn 1 */
 
   /* USER CODE END CAN2_RX0_IRQn 1 */
+}
+
+/**
+  * @brief This function handles CAN2 SCE interrupt.
+  */
+void CAN2_SCE_IRQHandler(void)
+{
+  /* USER CODE BEGIN CAN2_SCE_IRQn 0 */
+
+  /* USER CODE END CAN2_SCE_IRQn 0 */
+  HAL_CAN_IRQHandler(&hcan2);
+  /* USER CODE BEGIN CAN2_SCE_IRQn 1 */
+
+  /* USER CODE END CAN2_SCE_IRQn 1 */
 }
 
 /**
@@ -496,20 +408,6 @@ void OTG_FS_IRQHandler(void)
   /* USER CODE BEGIN OTG_FS_IRQn 1 */
 
   /* USER CODE END OTG_FS_IRQn 1 */
-}
-
-/**
-  * @brief This function handles DMA2 stream5 global interrupt.
-  */
-void DMA2_Stream5_IRQHandler(void)
-{
-  /* USER CODE BEGIN DMA2_Stream5_IRQn 0 */
-
-  /* USER CODE END DMA2_Stream5_IRQn 0 */
-  HAL_DMA_IRQHandler(&hdma_usart1_rx);
-  /* USER CODE BEGIN DMA2_Stream5_IRQn 1 */
-
-  /* USER CODE END DMA2_Stream5_IRQn 1 */
 }
 
 /**
@@ -546,14 +444,7 @@ void DMA2_Stream7_IRQHandler(void)
 void USART6_IRQHandler(void)
 {
   /* USER CODE BEGIN USART6_IRQn 0 */
-	
-	if ((USART6->SR & UART_FLAG_IDLE) && (USART6->CR1 & UART_IT_IDLE & UART_IT_MASK)) {
-		/* clear flag */
-		__MY_UART_CLEAR_IDLE_FLAG(USART6);
-		HAL_UART_IdleCallback(&huart6);
-		return;
-	}
-	
+
   /* USER CODE END USART6_IRQn 0 */
   HAL_UART_IRQHandler(&huart6);
   /* USER CODE BEGIN USART6_IRQn 1 */
@@ -564,4 +455,3 @@ void USART6_IRQHandler(void)
 /* USER CODE BEGIN 1 */
 
 /* USER CODE END 1 */
-/************************ (C) COPYRIGHT STMicroelectronics *****END OF FILE****/
