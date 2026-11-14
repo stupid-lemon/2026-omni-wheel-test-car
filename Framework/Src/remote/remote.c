@@ -7,7 +7,6 @@
 #include "debug/log.h"
 
 #define REMOTE_TIMEOUT_MS 100U
-#define REMOTE_TASK_STACK_WORDS 512U
 #define REMOTE_TASK_PERIOD_MS 1U
 #define REMOTE_BATCH_SIZE 128U
 #define REMOTE_BATCH_CAPACITY 4U
@@ -161,7 +160,7 @@ void remote_init(const remote_protocol_t *protocol, uart_t port) {
   }
   remote_status = REMOTE_STATUS_WAITING;
   activeProtocol = protocol;
-  if (xTaskCreate(remoteTask, "remote", REMOTE_TASK_STACK_WORDS, NULL, 16, NULL) != pdPASS)
+  if (xTaskCreate(remoteTask, "remote", 512U, NULL, 16, NULL) != pdPASS)
     debug_panic("REMOTE task create failed");
   uart_subscribe(port, onRx, NULL);
 }

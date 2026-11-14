@@ -6,7 +6,7 @@
 
 #include "core/panic.h"
 
-void os_createTask(const char *name, os_entry_t entry, void *argument, uint32_t stackWords) {
+void os_createTask(const char *name, os_entry_t entry, void *argument, uint32_t stackWords, os_priority_t priority) {
   if (!name || !name[0])
     panic("OS invalid task config");
   if (!entry)
@@ -14,7 +14,21 @@ void os_createTask(const char *name, os_entry_t entry, void *argument, uint32_t 
   if (stackWords < 128U || stackWords > UINT16_MAX)
     panic("OS invalid task config");
 
-  if (xTaskCreate(entry, name, (configSTACK_DEPTH_TYPE)stackWords, argument, 24, NULL) != pdPASS)
+  switch (priority) {
+  case OS_PRIORITY_LOW:
+  case OS_PRIORITY_BELOW_NORMAL:
+  case OS_PRIORITY_NORMAL:
+  case OS_PRIORITY_ABOVE_NORMAL:
+  case OS_PRIORITY_HIGH:
+  case OS_PRIORITY_REALTIME:
+    break;
+  default:
+    panic("OS invalid task priority");
+  }
+  if ((unsigned)priority >= configMAX_PRIORITIES)
+    panic("OS task priority unavailable");
+
+  if (xTaskCreate(entry, name, (configSTACK_DEPTH_TYPE)stackWords, argument, (UBaseType_t)priority, NULL) != pdPASS)
     panic("OS task create failed");
 }
 

@@ -1,7 +1,7 @@
 /**
  * @file motor/dm.h
  * @brief DM-J3507-2EC 传统 CAN 三模式控制。
- * @details 先 motor_init，再登记零初始化 static 对象；允许运行期追加，无协议独立 init、注销、销毁或模式切换。
+ * @details 先 motor_init，再登记零初始化且持续有效的对象；允许运行期追加，无协议独立 init、注销、销毁或模式切换。
  * 登记后不得复制、移动或改字段。业务接口由同一 RTOS 控制任务串行调用，禁止 ISR。
  * CAN 任务直接解析、发布测量与累计位置，无组件原始帧队列，read 不推进解析。
  * 回调与业务用短时调度锁保护一致性，不屏蔽 ISR、不阻塞或等待外设。统一线程推进核对、管理和运动发送，
@@ -14,8 +14,9 @@
  * 模式按编码 1/2/3 核对，PMAX/VMAX 回复由 rad、rad/s 转为 deg、deg/s 后与配置 float 精确比较，TMAX 不换算。
  * PMAX/VMAX 配置使用寄存器 float 值乘 57.295779513082320877f，不截断显示值。
  * 核对失败/超时禁止使能和运动，修正配置或连接后显式 reset 重核对。
- * 核对期间不发布运动测量，成功须等新反馈并 reset；失联后重新核对，不恢复在线或旧目标。
+ * 核对期间不发布运动测量；首次核对后收到满足复位条件的反馈自动 reset，失联后重新核对，不恢复在线或旧目标。
  * 每次从 IDLE 请求使能清除旧基准并重新核对，通过后才发送使能；重复请求不重启核对。
+ * 从在线状态请求使能时，确认后自动 reset 重建基准；停用请求、超时或故障取消该自动复位，故障后仍须显式 reset。
  * 反馈已含产品减速器，不再除以 7；位置/速度/力矩单位 deg、deg/s、N·m。
  * 位置 = direction × (原生位置 − zeroPosition)，命令逆变换；额外传动由上层处理，不写设备零位。
  * deviceId、feedbackId 范围见配置字段；命令按低 8 位匹配，登记拒绝高位不同但低字节相同的冲突，其他设备仍须整车规划。
@@ -28,16 +29,16 @@
  *
  * ## 反馈与恢复
  * position 不承诺连续多圈；累计位移按原始编码差分，不受软件零位影响，不按周期展开 PMAX 边界。
- * maxVelocity 是实际运动保守上界而非目标限幅，连续性判断含额外 1 ms 量化余量，不能识别反馈间设备重启或位置重置。
+ * 不检查位移跳变，不能识别反馈间设备重启或位置重置；调用方保证原始位置连续。
  * 接收时间为 ISR 搬运的 RTOS 毫秒，非设备采样时间；超时宏范围 (0, 2^31) ms。
  * CAN 队列/FIFO 丢帧使同总线尚未越过丢帧时刻的测量保守失效。
- * 丢帧、非法反馈、超时、异常跳变或设备故障锁定离线、撤销目标；后续反馈不自动恢复。
+ * 丢帧、非法反馈、超时或设备故障锁定离线、撤销目标；后续反馈不自动恢复。
  * hasFeedback 表示已有合法反馈，online 表示测量整体在线；离线读取失败保留输出，设备状态仍更新以处理管理请求。
  * reset 要求合法、新鲜、无故障且晚于最近有效丢帧时刻的反馈，同毫秒拒绝；不等新帧、不清 CAN 队列、不写设备零位。
  * 成功后累计位移为零，不自动使能；具体状态条件见 motor_dm_reset。
  *
  * ## 请求与目标
- * 核对通过后可先使能以获得反馈，确认后显式 reset 再提交目标。使能确认须晚于本次请求首次成功入队，重复请求不续期。
+ * 核对通过后可先使能以获得反馈；首次有效反馈自动 reset；在线状态发起使能会在确认后自动重建基准，故障离线恢复须显式 reset 再提交目标。使能确认须晚于本次请求首次成功入队，重复请求不续期。
  * 使能/清故障超时转停用，每 20 ms 重试到新反馈确认；管理命令使用所选模式 CAN ID。
  * READY 不发运动目标、不设首个目标期限，成功 submit 后 ACTIVE 才周期发送。
  * 反馈超时、退出使能或故障撤销目标并请求停用，由 motor 线程重试；重连、清故障、使能不解除测量离线或恢复旧目标。
@@ -75,7 +76,6 @@ typedef struct {
   can_t bus;           /**< CAN 总线。 */
   int8_t direction;    /**< +1 或 -1。 */
   float zeroPosition;  /**< 软件零位，产品输出轴原生坐标 deg。 */
-  float maxVelocity;   /**< 实际运动的保守绝对速度上界，正数，deg/s，用于累计连续性判断。 */
   uint16_t deviceId;   /**< 限定 1..15，匹配反馈内的 4 位 ID。 */
   uint16_t feedbackId; /**< 唯一 Master ID，0..0x7fe，不能形成回显地址冲突。 */
   motor_dm_mode_t mode;         /**< 须与电调当前模式一致。 */
@@ -107,7 +107,7 @@ typedef struct {
 typedef struct {
   uint32_t receivedAtMs;      /**< 接收时刻，RTOS 毫秒。 */
   float position;             /**< deg，不承诺连续多圈。 */
-  double accumulatedPosition; /**< 累计位移，deg；以显式 reset 时的反馈为零点。 */
+  double accumulatedPosition; /**< 累计位移，deg；以首次自动或后续显式 reset 时的反馈为零点。 */
   float velocity;             /**< deg/s。 */
   float torque;               /**< N·m，设备估计值。 */
   float motorTemperature;     /**< °C。 */
@@ -141,7 +141,7 @@ typedef enum {
 
 /** @endcond */
 
-/** 单台电机存储；定义为零初始化 static 对象，字段只能由组件维护。 */
+/** 单台电机存储；对象须零初始化且登记后持续有效，字段只能由组件维护。 */
 typedef struct motor_dm {
   /** @cond MOTOR_STORAGE */
   motor_dm_config_t config;
@@ -149,6 +149,8 @@ typedef struct motor_dm {
   motor_dm_command_t command;
   uint16_t lastPositionRaw; /* 原始位置编码基准。 */
   bool hasFeedback;         /* 已收到合法反馈，可在新鲜度检查后用作复位基准。 */
+  bool initialResetPending; /* 首次满足复位条件的反馈自动复位，成功后不再自动恢复。 */
+  bool enableResetPending;  /* 在线状态发起使能后，核对及使能确认完成时重新建立基准。 */
   bool online;
   motor_dm_phase_t phase;
   uint32_t requestedAtMs;     /* 管理请求开始时间，用于总超时。 */
@@ -164,6 +166,7 @@ typedef struct motor_dm {
 } motor_dm_t;
 
 /** 登记调用方持有的对象，要求已经调用 motor_init；协议核对可能先于本函数返回开始。
+ * 登记后等待协议核对通过，在 IDLE/READY 收到新鲜、无故障且通过丢帧检查的反馈时自动完成首次 reset，不自动使能。
  * @param[in,out] motor 零初始化、持续有效的对象，禁止重复登记和复制。
  * @param[in] config 非空配置，登记时复制，不发送运动命令。
  */
@@ -171,9 +174,9 @@ void motor_dm_create(motor_dm_t *motor, const motor_dm_config_t *config);
 /** 读取 CAN 回调发布的一致测量快照。
  * @param[in,out] motor 已登记对象。
  * @param[out] out 非空输出，失败时保持不变。
- * @return 显式 reset 后测量整体在线时返回 true；故障或连续性丢失返回 false。
+ * @return 首次自动或后续显式 reset 后测量整体在线时返回 true；故障或连续性丢失返回 false。
  */
-bool motor_dm_read(motor_dm_t *motor, motor_dm_measure_t *out);
+bool motor_dm_getMeasure(motor_dm_t *motor, motor_dm_measure_t *out);
 /** 提交登记模式的最新命令。
  * @param[in,out] motor 已登记对象。
  * @param[in] command 非空命令，只校验并使用当前模式需要的字段。
@@ -182,6 +185,7 @@ bool motor_dm_read(motor_dm_t *motor, motor_dm_measure_t *out);
 int motor_dm_submit(motor_dm_t *motor, const motor_dm_command_t *command);
 /** 请求使能，须曾通过协议核对，允许无运动反馈时启动；本次先重新核对，再发送使能请求。
  * 核对及使能共享 500 ms 请求期限，核对或使能失败转停用；请求按 20 ms 重试。
+ * 请求前在线时，使能确认后自动 reset；请求期间停用、超时或故障取消自动复位，不解除故障离线锁定。
  * @param[in,out] motor 已登记对象。
  * @return 0 请求接受/已就绪；-1 尚未核对成功、当前故障或其他请求未完成。重复请求不续期。
  */

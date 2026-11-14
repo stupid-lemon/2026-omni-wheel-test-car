@@ -31,7 +31,7 @@ typedef enum {
   IMU_TEMPERATURE_PWM_ERROR,     /**< 加热 PWM 启停失败。 */
 } imu_temperature_status_t;
 
-/** 仅供调试观察，不构成与 imu_read 数据的一致快照。 */
+/** 仅供调试观察，不构成与 imu_getMeasure 数据的一致快照。 */
 extern volatile imu_temperature_status_t imu_temperature_status;
 
 /** 仅供调试器观测，不是一致快照；序号按 uint32_t 回绕。 */
@@ -86,10 +86,10 @@ void imu_init(void);
  * @param[out] out 最新有效机体测量与姿态快照，必须非空；失败保留输出。
  * @return 0 成功；-1 无有效数据、快照内加计样本超过 5 ms 或陀螺样本超过 100 ms。
  */
-int imu_read(imu_t *out);
-/** 读取独立温度快照；上下文要求同 imu_read，不代表加热器处于正常状态。
+int imu_getMeasure(imu_t *out);
+/** 读取独立温度快照；上下文要求同 imu_getMeasure，不代表加热器处于正常状态。
  * @param[out] out 非空温度，°C；失败保留输出。
  * @return 0 最近一次读取成功且不超过 3 s；-1 未取得有效温度、读取失败或过期。
  */
-int imu_readTemperature(float *out);
+int imu_getTemperature(float *out);
 #endif /* RMCB_IMU_H_ */

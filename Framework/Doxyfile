@@ -11,7 +11,8 @@ HAVE_DOT               = NO
 QUIET                  = YES
 
 # First-party C sources and headers
-INPUT                  = Inc Src
+INPUT                  = Inc Src docs/api.md
+USE_MDFILE_AS_MAINPAGE  = docs/api.md
 INPUT_ENCODING         = UTF-8
 FILE_PATTERNS          = *.c *.h
 RECURSIVE              = YES

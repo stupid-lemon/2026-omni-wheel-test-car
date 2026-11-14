@@ -96,9 +96,9 @@ status 只包含 state、error、requestPending、lastAction、lastActionSucceed
 
 [PID 回调](../Framework/Inc/control/pid_adapter.h) 的 controller_pid_update 直接调用现有 pid_step，context 就是 pid_t；controller_pid_reset 用 0 积分初值清理历史。PID 无设备停止动作，stop 留空。没有 adapter_t/config_t、适配器创建或重复的算法状态。
 
-[DJI 回调](../Framework/Inc/control/dji_adapter.h) 的 pullPosition/pullVelocity 读取驱动有效反馈，要求年龄严格小于 10 ms，失败保留输出。位置和速度直接沿用输出轴 deg、deg/s。pushCurrent 调用 motor_dji_submitUntil，命令期限为当前时间加 20 ms；不恢复设备，不访问驱动私有字段。
+[DJI 回调](../Framework/Inc/control/dji_adapter.h) 的 pullPosition/pullVelocity 读取驱动有效反馈，要求年龄严格小于 10 ms，失败保留输出。位置和速度直接沿用输出轴 deg、deg/s。pushCurrent 调用 motor_dji_setCurrent，电流目标有效期由驱动管理；不恢复设备，不访问驱动私有字段。
 
-标准 DJI 回调使用固定的反馈与命令时限；需要其他策略时业务提供回调。算法按 PID 配置限幅，驱动按自身 outputLimit 最终拒绝超限电流，不裁剪、不替换旧的未到期目标。
+标准 DJI 回调使用固定的反馈年龄限制，命令时限由 DJI 驱动统一管理。算法按 PID 配置限幅，驱动按型号协议电流范围最终拒绝超限电流，不裁剪、不替换旧的未到期目标。
 
 ## 设备生命周期与电机示例
 

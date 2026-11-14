@@ -21,7 +21,7 @@ Core、Drivers、Middlewares、USB_DEVICE 和 .ioc 由 CubeMX 管理，本文件
 
 依赖保持单向；修改边界前先修改本表，并在提交说明中记录理由。目录、职责和资源归属见 [架构](Framework/docs/architecture.md)，构建配置须与规则一致。
 
-Application 编排初始化和启动。框架任务直接使用 FreeRTOS 原生接口，由所属模块管理生命周期；业务通过 core/os 创建常驻 normal 任务，无优先级选择、句柄、退出或删除接口。core/os 只提供任务创建、毫秒时间、延时和调度锁，不提供静态创建或同步对象接口。
+Application 编排初始化和启动。框架任务直接使用 FreeRTOS 原生接口，由所属模块管理生命周期；业务通过 core/os 创建常驻任务，创建时通过 os_priority_t 选择优先级，不提供句柄、退出或删除接口。core/os 只提供任务创建、毫秒时间、延时和调度锁，不提供静态创建或同步对象接口。
 
 每个业务拥有独立线程；robot_main 编排按需框架模块初始化并通过 core/os 创建业务线程，业务自身初始化在线程入口完成，不集中轮询各业务。
 

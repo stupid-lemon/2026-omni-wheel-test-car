@@ -2247,6 +2247,21 @@
               <FileType>1</FileType>
               <FilePath>../Application/Src/robot_main.c</FilePath>
             </File>
+            <File>
+              <FileName>pid_example.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Application/Src/pid_example.c</FilePath>
+            </File>
+            <File>
+              <FileName>motor_example.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Application/Src/motor_example.c</FilePath>
+            </File>
+            <File>
+              <FileName>key_example.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Application/Src/key_example.c</FilePath>
+            </File>
           </Files>
         </Group>
       </Groups>

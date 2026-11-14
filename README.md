@@ -1,8 +1,8 @@
 # RMCB
 
-RMCB 是 RoboMaster C 型开发板的固件框架，使用 STM32F407、CubeMX 和 FreeRTOS。机器人业务放在 `Application/`。当前分支仅保留 `robot_main` 入口，默认延时等待，不启动业务线程。
+RMCB 是 RoboMaster C 型开发板的固件框架，使用 STM32F407、CubeMX 和 FreeRTOS。机器人业务放在 `Application/`。默认应用分别运行 [PID 一阶对象示例](docs/pid_example.md) 和 [单 DJI 电机固定电流示例](docs/motor_example.md)，两者使用独立线程。
 
-电机示例分别保存在 `example/speed-loop`（单 M3508 速度闭环）和 `example/position-follow`（CAN1 ID 2 输入、ID 1 转子位置跟随）分支。切换对应分支后，配置与操作见 `docs/motor_example.md`。
+板载 [KEY 示例](docs/key_example.md) 同时运行，每次有效按压切换绿色 LED。
 
 ## 文档
 

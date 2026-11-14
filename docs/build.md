@@ -48,7 +48,7 @@ $process.ExitCode
 
 FreeRTOS 使用仓库内的 `portable/GCC/ARM_CM4F` 移植层。关闭 LTO，保留汇编引用的调度符号。
 
-CubeMX 只配置动态 defaultTask 和 65536 B 的 heap_4。CAN/UART 收发任务和框架同步对象由所属模块使用 FreeRTOS 原生接口创建，初始化由 main.c 的 default_task 在 USER CODE 段调用 framework_init，并在完成后进入 robot_main。关闭旧名称兼容，栈溢出钩子使用 TaskHandle_t；启用栈高地址记录。
+CubeMX 只配置动态 defaultTask 和 65536 B 的 heap_4。CAN/UART 收发任务和框架同步对象由所属模块使用 FreeRTOS 原生接口创建，初始化由 main.c 的 default_task 在 USER CODE 段调用 framework_init，并在完成后进入 robot_main。关闭旧名称兼容，栈溢出钩子使用 TaskHandle_t；启用栈高地址记录。FreeRTOS tick hook 关闭，KEY 消抖在 EXTI 回调中完成。
 启动文件使用 MDK 的 Arm 汇编语法；RTT 的 `.S` 文件单独使用 armclang GNU 汇编和 C 预处理。
 两套构建的固件 Flash 范围均为 `0x08000000..0x080BFFFF`，扇区 10/11 留给参数存储。
 
@@ -64,6 +64,7 @@ doxygen Doxyfile
 ```
 
 检查 `Framework/Inc` 和 `Framework/Src` 中的 C 源码与头文件，静态符号不提取。HTML 和告警日志写入 `Framework/doxygen/`，有告警时返回非零状态。
+主页内容维护在 `Framework/docs/api.md`，由 `USE_MDFILE_AS_MAINPAGE` 指定。
 
 ## 编译约定
 
@@ -81,6 +82,6 @@ CubeMX 生成配置与自写代码的依赖边界以 [开发规则](../AGENTS.md
 
 栈/堆余量须在目标负载下测量，单次栈填充区观察不代表最坏情况；暂停会改变周期、超时及调度。资源预算见 [架构](../Framework/docs/architecture.md)。
 
-收发与采集线程的上板验证覆盖 CAN/UART 满负载、同时收发、总线恢复和 UART 接收重挂；检查接收丢弃计数及发送是否继续推进。启用 IMU 时同时检查 maxLatencyUs、sampleDropped、实际解算频率、姿态时效、温控关断和所有线程栈水位。业务统一 Normal，业务繁忙时仍须留出 BelowNormal 的运行时间；锁调度和临界区耗时另行测量。
+收发与采集线程的上板验证覆盖 CAN/UART 满负载、同时收发、总线恢复和 UART 接收重挂；检查接收丢弃计数及发送是否继续推进。启用 IMU 时同时检查 maxLatencyUs、sampleDropped、实际解算频率、姿态时效、温控关断和所有线程栈水位。业务创建时显式选择 os_priority_t，当前示例使用 Normal；调整优先级后须确认采集、通信、控制与解算任务均能获得运行时间；锁调度和临界区耗时另行测量。
 
 验证分为固件构建、文档检查和上板测试。上板结论注明固件镜像和测试范围，heap 和栈余量按实际负载测量。变更与验证结果写入提交说明。

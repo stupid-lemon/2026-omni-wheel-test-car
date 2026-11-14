@@ -1,6 +1,6 @@
 # VOFA+ 主机连接
 
-固件接口/帧格式见 [vofa.h](../Framework/Inc/debug/vofa.h)。当前分支不初始化遥测；电机示例及通道布局见 `example/speed-loop`、`example/position-follow` 分支中的 `docs/motor_example.md`。
+固件接口/帧格式见 [vofa.h](../Framework/Inc/debug/vofa.h)，速度闭环示例与五通道布局见 [电机示例](motor_example.md)。
 
 ## 采集与连接
 

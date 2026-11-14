@@ -31,9 +31,9 @@ bsp 实现管理 MCU 外设访问、HAL 回调、同步对象及 CAN/UART 任务
 
 [main.c](../../Core/Src/main.c) 初始化 HAL、时钟、外设和内核，动态创建 defaultTask 后启动调度器。defaultTask 依次初始化 USB、调用 [framework_init](../Src/framework.c) 和 [robot_main](../../Application/Src/robot_main.c)。框架入口在各所属模块创建静态同步对象与 CAN/UART 任务。
 
-默认应用仅保留 robot_main 入口，在 defaultTask 中延时等待，不启动业务线程。业务按需初始化框架服务并通过 core/os 创建独立线程。controller 每 1 ms 按登记顺序执行各实例的 pull、update、push，各阶段可选，实例请求与故障独立；串联读取上游最新有效输出。control 提供独立 PID/DJI 回调函数，update context、pull_from 和 push_to 分别绑定已有对象；算法复用 algorithm 公共接口。电机按 motor_init、登记对象的顺序接入；发送服务见 [motor/service.h](../Inc/motor/service.h)。
+默认应用分别运行 [PID 一阶对象示例](../../docs/pid_example.md) 和 [单 DJI 电机固定电流示例](../../docs/motor_example.md)，不初始化 IMU。robot_main 编排初始化和业务线程启动，之后 defaultTask 仅延时等待，不返回。每个业务拥有独立线程；pidExample 使用固定 1 ms 计算步长控制一阶模拟对象，不访问电机；motorExample 每轮读取反馈，仅在反馈有效时提交固定 0.5 A 电流后延时 1 ms，不使用 PID、不复位电机。keyExample 每 10 ms 轮询 KEY 消抖电平，由业务判断按下沿并切换绿色 LED，LED 操作由业务保证串行。默认应用不使用 controller。controller 每 1 ms 按登记顺序执行各实例的 pull、update、push，各阶段可选，实例请求与故障独立；串联读取上游最新有效输出。control 提供独立 PID/DJI 回调函数，update context、pull_from 和 push_to 分别绑定已有对象；算法复用 algorithm 公共接口。电机按 motor_init、登记对象的顺序接入；发送服务见 [motor/service.h](../Inc/motor/service.h)。
 
-框架模块分为默认初始化和业务初始化：framework_init 默认初始化 DWT、GPIO、KEY、PWM、SPI、I2C、ADC、Flash、CAN、UART、USB；VOFA、motor、controller、IMU、remote、communication 等组件由业务按需初始化，当前默认应用不启动这些组件。
+框架模块分为默认初始化和业务初始化：framework_init 默认初始化 DWT、GPIO、KEY、PWM、SPI、I2C、ADC、Flash、CAN、UART、USB；robot_main 按当前业务需要初始化 motor，再通过 core/os 创建以 pid_example_task、motor_example_task、key_example_task 为入口的独立业务线程。各线程入口分别完成自身 PID 创建或电机登记后进入循环。未使用的 IMU、remote、communication 等组件不默认启动。
 
 ## 任务与内存
 
@@ -42,6 +42,9 @@ bsp 实现管理 MCU 外设访问、HAL 回调、同步对象及 CAN/UART 任务
 | 任务 | 优先级 | 栈字数 |
 |---|---|---:|
 | defaultTask | Normal（24） | 512 |
+| pidExample | Normal（24） | 256 |
+| motorExample | Normal（24） | 512 |
+| keyExample | Normal（24） | 256 |
 | canRx、uartRx、imuAcquire | High（40） | 各 512 |
 | controller | AboveNormal（32） | 1024 |
 | motor | AboveNormal（32） | 512 |
@@ -51,7 +54,7 @@ bsp 实现管理 MCU 外设访问、HAL 回调、同步对象及 CAN/UART 任务
 | idle（静态） | 0 | 128 |
 | timer（静态） | 2 | 256 |
 
-业务线程统一 Normal（24）。Realtime、Low 不分配自建线程；timer、idle 为内核任务。High 线程只采集、搬运和分发有界数据；控制与 CAN 发送高于业务，解算和普通协议处理低于业务。同级任务不保证执行顺序，业务任务须定期阻塞或延时，为低优先级处理留出运行时间。
+业务通过 os_createTask 的 os_priority_t 参数选择 Low（8）、BelowNormal（16）、Normal（24）、AboveNormal（32）、High（40）或 Realtime（48），现有示例均使用 Normal（24）。timer、idle 为内核任务。高优先级任务执行有界工作，业务优先级须满足采集、通信、控制与解算的调度关系。同级任务不保证执行顺序，业务任务须定期阻塞或延时，为低优先级处理留出运行时间。
 
 动态任务使用 65536 B heap_4，栈和控制块分别分配，预算包含分配头、对齐及退出后尚未被 idle 回收的任务。idle/timer 栈与控制块由 CMSIS 静态提供；timer 命令队列静态分配，深度 10，不占 heap_4。DWT 使用模块内静态 1 s 周期软件定时器保活。系统节拍 1 kHz，计时与栈字为 32 位；栈余量、最低剩余堆及碎片须在目标负载下上板测量。
 
@@ -86,9 +89,9 @@ uartRx 每轮重挂接收并为每端口交付最多 128 B，轮末延时 1 ms�
 
 imuAcquire 独占运行期 BMI088 读取、DRDY 消费、温度读取和加热控制，将原始批次发布到 SPSC 队列；imuEstimate 独占安装变换、加计低通、姿态解算和姿态快照。队满丢弃新批次并增加 sampleDropped，不覆盖消费者持有的槽；采集只写 head，解算复制后只写 tail。时间间隔或陀螺排队时间超过 100 ms 时不积分。温度由 High 线程发布，查询在短临界区内复制温度快照。
 
-当前默认应用不登记电机或控制器，不占用 CAN 订阅、发送表项或业务任务栈。电机示例及其资源配置分别保存在 example/speed-loop 和 example/position-follow 分支。
+默认电机示例占用 CAN1 的 DJI ID 1、反馈订阅 0x201、命令组 0x200 最新帧槽和一个 motor 发送表项。电机对象由 motorExample 静态持有，不创建 controller 实例。PID 示例静态持有独立 PID 和模拟对象状态，不占用 CAN 或电机资源。motorExample、pidExample 业务线程分别从 heap_4 分配 2048 B、1024 B 栈及各自任务控制块。
 
-device/key 在 GPIO 初始化后建立板载 KEY 的初始状态；由一个业务任务轮询消抖按压事件，不创建任务、队列或 EXTI 订阅。
+device/key 在 GPIO 初始化后建立初始电平并独占 GPIO_KEY 的 EXTI 订阅；EXTI 按上次确认时间和状态过滤边沿并通知，不创建内部线程或队列。
 
 UART DMA 与 USART Rx 中断同抢占优先级，不得嵌套写同一路 SPSC 缓冲；USB 多任务读取须串行化整个调用。批次时间、溢出和失效规则见 [UART](../Inc/bsp/uart.h)、[遥控](../Inc/remote/remote.h)。
 
@@ -99,3 +102,5 @@ IMU/remote 查询任务须高于 BelowNormal，复制姿态快照或读取遥控
 控制节点连接读取最新有效值，不比较轮次相等或限制轮次差，允许业务、控制和发送之间错位 1～2 轮。轮次仅供观察，不构成时效判据；有效标记、命令期限、数据超时、故障状态及外设事务保护保持独立。控制器在任务间发布参考、请求和状态，使用短时调度锁；只追加的登记表通过原子数量发布。
 
 USB 发送先在短临界区预留静态缓冲，锁外复制数据，再于短临界区重新核对连接并提交；在途或预留时拒绝覆盖。PWM 周期参数换算在锁外完成，定时器状态核对与硬件配置共同持调度锁。电机反馈的固定协议解码和单位换算在锁外完成，累计测量、故障和启停转换仍串行处理；发送逐组保护，避免状态转换和命令提交交错。
+
+KEY EXTI 缓存上次确认的状态与毫秒时刻，仅接受状态不同且间隔至少 30 ms 的边沿，并立即调用订阅者。轮询只读取稳定电平，不影响消抖或通知。回调在 EXTI ISR 中执行，仅允许有界数据搬运、计数和 ISR-safe 操作。

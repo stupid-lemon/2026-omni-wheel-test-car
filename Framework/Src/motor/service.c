@@ -9,7 +9,6 @@
 #include "debug/log.h"
 
 #define MOTOR_CAPACITY 16U
-#define MOTOR_STACK_WORDS 512U
 
 static struct {
   void (*process)(void *);
@@ -64,6 +63,6 @@ void motor_init(void) {
   if (started)
     debug_panic("Motor service already initialized");
   started = true;
-  if (xTaskCreate(motorTask, "motor", MOTOR_STACK_WORDS, NULL, 32, NULL) != pdPASS)
+  if (xTaskCreate(motorTask, "motor", 512U, NULL, 32, NULL) != pdPASS)
     debug_panic("Motor task creation failed");
 }

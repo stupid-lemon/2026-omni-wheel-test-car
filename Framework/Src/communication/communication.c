@@ -5,7 +5,6 @@
 
 #include "debug/log.h"
 
-#define THREAD_STACK_WORDS 384U
 #define THREAD_PERIOD_MS 1U
 #define IMMEDIATE_BUDGET 2U
 #define PERIODIC_BUDGET 2U
@@ -113,8 +112,8 @@ static void communicationTx(void *argument) {
 void communication_init(void) {
   if (initialized)
     debug_panic("communication already initialized");
-  if (xTaskCreate(communicationRx, "communicationRx", THREAD_STACK_WORDS, NULL, 16, NULL) != pdPASS ||
-      xTaskCreate(communicationTx, "communicationTx", THREAD_STACK_WORDS, NULL, 16, NULL) != pdPASS)
+  if (xTaskCreate(communicationRx, "communicationRx", 384U, NULL, 16, NULL) != pdPASS ||
+      xTaskCreate(communicationTx, "communicationTx", 384U, NULL, 16, NULL) != pdPASS)
     debug_panic("communication task create failed");
   initialized = true;
 }

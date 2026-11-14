@@ -4,7 +4,7 @@
 
 MCU 资源访问统一位于 bsp；device 通过 bsp 使用总线和引脚，负责板载器件行为。DWT、业务 OS 适配和停机入口归 core；HAL/RTOS 时基由 CubeMX 生成代码维护。下表中的外设访问、DMA 和 HAL 回调由对应 bsp 模块管理，配置仍由 CubeMX 生成。
 
-复用资源前必须解除原配置和所有权。
+复用资源前必须解除原配置和所有权。KEY 和 RGB LED 不提供设备占用接口；LED 操作及 KEY 订阅管理由调用方串行化，KEY 支持多个任务独立轮询。
 
 ## RTT 通道
 
@@ -55,7 +55,7 @@ CAN 使用正常模式。位时序为 3 分频、1+10+3 TQ。can 使用 FIFO0。
 | 资源 | 引脚 | 模式 |
 |---|---|---|
 | IST8310 reset | PG6 | 推挽输出。ist8310 驱动执行低、高复位。 |
-| KEY | PA0 | 双边沿 EXTI0。板载上拉。按下为低。device/key 轮询消抖，不订阅 EXTI。 |
+| KEY | PA0 | 双边沿 EXTI0。板载上拉。按下为低。device/key 独占 EXTI0 订阅，按上次确认时间和状态过滤 30 ms 内的边沿并通知，轮询仅读取确认电平。 |
 | BMI088 加计 DRDY | PC4 | 上升沿 EXTI4。 |
 | BMI088 陀螺 DRDY | PC5 | 上升沿 EXTI9_5。 |
 | IST8310 DRDY | PG3 | 上升沿 EXTI3。 |

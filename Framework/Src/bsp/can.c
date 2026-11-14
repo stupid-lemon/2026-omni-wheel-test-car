@@ -20,7 +20,6 @@ extern CAN_HandleTypeDef hcan1, hcan2;
 #define CAN_CLIENT_BANK 8U
 #define CAN_RX_QUEUE_DEPTH 32U
 #define CAN_TX_QUEUE_DEPTH 16U
-#define CAN_TASK_STACK_WORDS 512U
 
 /** CAN 接收订阅与回调上下文。 */
 typedef struct {
@@ -99,8 +98,8 @@ void can_init(void) {
   }
   /* 两个线程及队列就绪后才允许 Tx 启用总线通知。 */
   vTaskSuspendAll();
-  if (xTaskCreate(receiveTask, "canRx", CAN_TASK_STACK_WORDS, NULL, 40, NULL) != pdPASS ||
-      xTaskCreate(transmitTask, "canTx", CAN_TASK_STACK_WORDS, NULL, 33, &txWorker) != pdPASS)
+  if (xTaskCreate(receiveTask, "canRx", 512U, NULL, 40, NULL) != pdPASS ||
+      xTaskCreate(transmitTask, "canTx", 512U, NULL, 33, &txWorker) != pdPASS)
     panic("CAN task creation failed");
   (void)xTaskResumeAll();
 }

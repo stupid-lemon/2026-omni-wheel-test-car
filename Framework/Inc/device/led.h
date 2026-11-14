@@ -6,10 +6,9 @@
 #ifndef RMCB_LED_H_
 #define RMCB_LED_H_
 
-#include <stdbool.h>
 #include <stdint.h>
 
-/** 板载 RGB LED，由 RTOS 任务串行调用。pwm 初始化后可用。
+/** 板载 RGB LED，pwm 初始化后由 RTOS 任务调用，调用方保证串行访问。
  * 本模块独占 RGB PWM 通道；调用方不得同时直接操作这些通道或 TIM5 周期。
  * 不创建任务，不延时，不设统计。 */
 
@@ -21,13 +20,11 @@
  * @param[in] green 绿通道颜色值，范围 0..255。
  * @param[in] blue 蓝通道颜色值，范围 0..255。
  * @param[in] brightness 有限的整体亮度，范围 0..1。
- * @return 0 成功；-1 PWM 启停失败。
  */
-int led_setColor(uint8_t red, uint8_t green, uint8_t blue, float brightness);
+void led_setColor(uint8_t red, uint8_t green, uint8_t blue, float brightness);
 
 /** 清零并停止全部通道；单通道失败仍继续处理其余通道。
- * @return 全部通道停止成功返回 true，否则返回 false。
  */
-bool led_off(void);
+void led_off(void);
 
 #endif /* RMCB_LED_H_ */

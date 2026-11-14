@@ -23,7 +23,6 @@ extern UART_HandleTypeDef huart1, huart3, huart6;
 #define UART_RX_DMA_SIZE 256U
 #define UART_RX_RING_SIZE 512U
 #define UART_RX_BATCH_CAPACITY 32U
-#define UART_TASK_STACK_WORDS 512U
 
 /** @cond UART_INTERNAL */
 /** UART 静态发送槽中的数据包。 */
@@ -91,8 +90,8 @@ void uart_init(void) {
     HAL_NVIC_EnableIRQ(ports[port].irq);
   }
   vTaskSuspendAll();
-  if (xTaskCreate(receiveTask, "uartRx", UART_TASK_STACK_WORDS, NULL, 40, NULL) != pdPASS ||
-      xTaskCreate(transmitTask, "uartTx", UART_TASK_STACK_WORDS, NULL, 16, &txWorker) != pdPASS)
+  if (xTaskCreate(receiveTask, "uartRx", 512U, NULL, 40, NULL) != pdPASS ||
+      xTaskCreate(transmitTask, "uartTx", 512U, NULL, 16, &txWorker) != pdPASS)
     panic("UART task creation failed");
   (void)xTaskResumeAll();
 }

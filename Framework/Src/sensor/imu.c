@@ -50,7 +50,6 @@
 #define IMU_ACCEL_MAX_AGE_US 5000ULL
 #define IMU_ATTITUDE_KP 2.0f
 #define IMU_ATTITUDE_KI 0.0f
-#define IMU_TASK_STACK_WORDS 512U
 #define IMU_SAMPLE_CAPACITY 16U
 #define IMU_TEMPERATURE_PERIOD_MS 1300U
 #define IMU_TEMPERATURE_MAX_GAP_MS 3000U
@@ -602,8 +601,8 @@ void imu_init(void) {
   records[0].valid = records[1].valid = false;
   initialized = true;
   vTaskSuspendAll();
-  if (xTaskCreate(estimateTask, "imuEstimate", IMU_TASK_STACK_WORDS, NULL, 16, &estimateWorker) != pdPASS ||
-      xTaskCreate(acquireTask, "imuAcquire", IMU_TASK_STACK_WORDS, NULL, 40, NULL) != pdPASS) {
+  if (xTaskCreate(estimateTask, "imuEstimate", 512U, NULL, 16, &estimateWorker) != pdPASS ||
+      xTaskCreate(acquireTask, "imuAcquire", 512U, NULL, 40, NULL) != pdPASS) {
     (void)stopHeating(IMU_TEMPERATURE_OFF);
     debug_panic("IMU task create failed");
   }
@@ -614,7 +613,7 @@ failed:
   (void)stopHeating(IMU_TEMPERATURE_OFF);
   debug_panic("%s", error);
 }
-int imu_read(imu_t *out) {
+int imu_getMeasure(imu_t *out) {
   if (!out || !initialized)
     debug_panic("IMU invalid read");
   imu_record_t record = records[publishedSlot];
@@ -631,7 +630,7 @@ int imu_read(imu_t *out) {
   return 0;
 }
 
-int imu_readTemperature(float *out) {
+int imu_getTemperature(float *out) {
   if (!out || !initialized)
     debug_panic("IMU invalid temperature read");
   /* 温度由 High 采集线程发布，不能沿用姿态的高优先级读者假设。 */

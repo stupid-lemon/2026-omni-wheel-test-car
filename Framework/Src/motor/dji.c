@@ -11,9 +11,9 @@
 #define MOTOR_DJI_GROUP_CAPACITY (4U * CAN_COUNT)
 #define MOTOR_DJI_REVOLUTION_DEG 360.0f
 
-volatile motor_dji_feedback_t motor_dji_feedback[CAN_COUNT][12];
+motor_dji_feedback_t motor_dji_feedback[CAN_COUNT][12];
 
-static volatile motor_dji_feedback_t *feedback(const motor_dji_t *motor) {
+static motor_dji_feedback_t *feedback(const motor_dji_t *motor) {
   unsigned index = motor->config.deviceId + (motor->config.model == MOTOR_DJI_GM6020 ? 4U : 0U);
   return &motor_dji_feedback[motor->config.bus][index];
 }
@@ -45,12 +45,10 @@ static bool feedbackUsable(const motor_dji_t *motor) {
   uint32_t now_ms = xTaskGetTickCount();
   if (!motor->hasFeedback)
     return false;
-  if ((uint32_t)(now_ms - motor->measure.receivedAtMs) >= MOTOR_DJI_FEEDBACK_TIMEOUT_MS)
-    return false;
-  if (fabsf(motor->measure.velocity) > motor->config.maxVelocity)
+  if ((uint32_t)(now_ms - feedback(motor)->receivedAtMs) >= MOTOR_DJI_FEEDBACK_TIMEOUT_MS)
     return false;
   if (loss && (uint32_t)(now_ms - lossAt_ms) < MOTOR_DJI_FEEDBACK_TIMEOUT_MS &&
-      (int32_t)(motor->measure.receivedAtMs - lossAt_ms) <= 0)
+      (int32_t)(feedback(motor)->receivedAtMs - lossAt_ms) <= 0)
     return false;
   else
     /* 只在本次检查中确认 ISR 没有新增丢帧，不在电机对象中保存计数。 */
@@ -67,14 +65,9 @@ static bool updateStatus(motor_dji_t *motor) {
   return motor->online;
 }
 
-static bool track(motor_dji_t *motor, volatile motor_dji_feedback_t *raw, uint16_t encoder, float period_deg,
-                  uint32_t receivedAt_ms) {
+static bool track(motor_dji_t *motor, uint16_t encoder, uint32_t receivedAt_ms) {
   if (motor->online) {
-    uint32_t elapsed_ms = receivedAt_ms - motor->measure.receivedAtMs;
-    /* 毫秒时间戳向下量化，真实间隔可比差值多接近 1 ms。
-     * 位移上界和半圈歧义检查必须使用同一个保守时间上界。 */
-    float bound_deg = motor->config.maxVelocity * (((float)elapsed_ms + 1.0f) * 0.001f);
-    float resolution_deg = period_deg / 8192.0f;
+    uint32_t elapsed_ms = receivedAt_ms - feedback(motor)->receivedAtMs;
     int delta = (int)encoder - (int)motor->lastEncoder;
     if (delta > 4096) {
       delta -= 8192;
@@ -82,27 +75,27 @@ static bool track(motor_dji_t *motor, volatile motor_dji_feedback_t *raw, uint16
       delta += 8192;
     }
     bool invalidFeedback = elapsed_ms >= MOTOR_DJI_FEEDBACK_TIMEOUT_MS;
-    if (!invalidFeedback) {
-      invalidFeedback = bound_deg + 2.0f * resolution_deg >= period_deg * 0.5f;
-    }
-    if (!invalidFeedback) {
-      invalidFeedback = fabsf((float)delta * resolution_deg) > bound_deg + 2.0f * resolution_deg;
-    }
     if (invalidFeedback) {
       rejectFeedback(motor);
       return false;
     }
-    motor->measure.accumulatedPosition += (double)delta * (double)resolution_deg * motor->config.direction;
-    raw->totalAngle += delta;
+    feedback(motor)->totalAngle += delta;
   }
-  raw->angle = encoder;
-  raw->receivedAtMs = receivedAt_ms;
+  feedback(motor)->angle = encoder;
   motor->lastEncoder = encoder;
-  motor->measure.position =
-      motor->config.direction * ((float)encoder * (period_deg / 8192.0f) - motor->config.zeroPosition);
-  motor->measure.receivedAtMs = receivedAt_ms;
+  feedback(motor)->receivedAtMs = receivedAt_ms;
   motor->hasFeedback = true;
   return true;
+}
+
+static void updateMeasure(motor_dji_t *motor) {
+  const motor_dji_feedback_t *raw = feedback(motor);
+  const motor_dji_config_t *config = &motor->config;
+  float period_deg = MOTOR_DJI_REVOLUTION_DEG / config->reductionRatio;
+  float resolution_deg = period_deg / 8192.0f;
+  motor->measure.position = config->direction * ((float)raw->angle * resolution_deg - config->zeroPosition);
+  motor->measure.velocity = config->direction * (float)raw->speed * (period_deg / 60.0f);
+  motor->measure.totalPosition = config->direction * (float)raw->totalAngle * resolution_deg;
 }
 
 /** @cond MOTOR_INTERNAL */
@@ -142,17 +135,14 @@ static void receive(can_t bus, const can_frame_t *frame, uint32_t receivedAt_ms,
   (void)bus;
   motor_dji_t *motor = context;
   const motor_dji_config_t *c = &motor->config;
-  float period_deg = MOTOR_DJI_REVOLUTION_DEG / c->reductionRatio;
   unsigned encoder = 0U;
   int16_t speed = 0, current = 0;
-  float velocity_deg_s = 0.0f;
   bool valid = frame->length == 8U;
   if (valid) {
     encoder = ((unsigned)frame->data[0] << 8) | frame->data[1];
     speed = (int16_t)signed16(&frame->data[2]);
     current = (int16_t)signed16(&frame->data[4]);
-    velocity_deg_s = c->direction * (float)speed * (period_deg / 60.0f);
-    valid = encoder < 8192U && fabsf(velocity_deg_s) <= c->maxVelocity;
+    valid = encoder < 8192U;
   }
 
   vTaskSuspendAll();
@@ -162,16 +152,18 @@ static void receive(can_t bus, const can_frame_t *frame, uint32_t receivedAt_ms,
     (void)xTaskResumeAll();
     return;
   }
-  volatile motor_dji_feedback_t *raw = feedback(motor);
-  if (!track(motor, raw, (uint16_t)encoder, period_deg, receivedAt_ms)) {
+  if (!track(motor, (uint16_t)encoder, receivedAt_ms)) {
     (void)xTaskResumeAll();
     return;
   }
-  motor->measure.velocity = velocity_deg_s;
-  raw->speed = speed;
-  raw->current = current;
+  feedback(motor)->speed = speed;
+  feedback(motor)->current = current;
   if (c->model != MOTOR_DJI_M2006) {
-    raw->temperature = frame->data[6];
+    feedback(motor)->temperature = frame->data[6];
+  }
+  updateMeasure(motor);
+  if (motor->initialResetPending && feedbackUsable(motor)) {
+    (void)motor_dji_reset(motor);
   }
   updateStatus(motor);
   (void)xTaskResumeAll();
@@ -184,6 +176,15 @@ static float commandScale(const motor_dji_t *motor) {
     return 16384.0f / 20.0f;
   else
     return 16384.0f / 3.0f;
+}
+
+static float currentLimit(const motor_dji_t *motor) {
+  if (motor->config.model == MOTOR_DJI_M2006)
+    return 10.0f;
+  if (motor->config.model == MOTOR_DJI_M3508)
+    return 20.0f;
+  else
+    return 3.0f;
 }
 
 static void process(void *context) {
@@ -201,7 +202,7 @@ static void process(void *context) {
     uint16_t raw = (uint16_t)value;
     frame.data[2U * i] = (uint8_t)(raw >> 8);
     frame.data[2U * i + 1U] = (uint8_t)raw;
-    uint32_t feedbackDeadline_ms = motor->measure.receivedAtMs + MOTOR_DJI_FEEDBACK_TIMEOUT_MS;
+    uint32_t feedbackDeadline_ms = feedback(motor)->receivedAtMs + MOTOR_DJI_FEEDBACK_TIMEOUT_MS;
     if ((int32_t)(feedbackDeadline_ms - expiresAt_ms) < 0) {
       expiresAt_ms = feedbackDeadline_ms;
     }
@@ -224,8 +225,6 @@ static void createImpl(motor_dji_t *motor, const motor_dji_config_t *config) {
     debug_panic("Motor bus invalid");
   if ((config->direction != 1 && config->direction != -1))
     debug_panic("DJI config invalid");
-  if (config->maxVelocity <= 0.0f)
-    debug_panic("DJI config invalid");
   if ((unsigned)config->model > MOTOR_DJI_GM6020)
     debug_panic("DJI config invalid");
   if (!config->deviceId)
@@ -234,18 +233,6 @@ static void createImpl(motor_dji_t *motor, const motor_dji_config_t *config) {
     debug_panic("DJI config invalid");
   if (config->reductionRatio <= 0.0f)
     debug_panic("DJI config invalid");
-  if (config->outputLimit < 0.0f)
-    debug_panic("DJI config invalid");
-  float limit_A;
-  if (config->model == MOTOR_DJI_M2006) {
-    limit_A = 10.0f;
-  } else if (config->model == MOTOR_DJI_M3508) {
-    limit_A = 20.0f;
-  } else {
-    limit_A = 3.0f;
-  }
-  if (config->outputLimit > limit_A)
-    debug_panic("DJI output limit invalid");
   uint16_t id = commandId(config);
   bool gimbal = config->model == MOTOR_DJI_GM6020;
   group_t *group = NULL;
@@ -268,6 +255,7 @@ static void createImpl(motor_dji_t *motor, const motor_dji_config_t *config) {
     debug_panic("DJI group conflict");
   motor->config = *config;
   motor->hasFeedback = false;
+  motor->initialResetPending = true;
   group->members[slot] = motor;
   uint16_t feedbackId = (uint16_t)((gimbal ? 0x204U : 0x200U) + config->deviceId);
   can_claimEndpoint(config->bus, feedbackId, id, 0x7ffU, group);
@@ -284,7 +272,7 @@ void motor_dji_create(motor_dji_t *motor, const motor_dji_config_t *config) {
   (void)xTaskResumeAll();
 }
 
-bool motor_dji_read(motor_dji_t *motor, motor_dji_measure_t *out) {
+bool motor_dji_getMeasure(motor_dji_t *motor, motor_dji_measure_t *out) {
   vTaskSuspendAll();
   require(motor);
   if (!out)
@@ -297,27 +285,17 @@ bool motor_dji_read(motor_dji_t *motor, motor_dji_measure_t *out) {
   return result;
 }
 
-static int submit(motor_dji_t *motor, float current_A, bool timed, uint32_t expiresAt_ms) {
+void motor_dji_setCurrent(motor_dji_t *motor, float current_A) {
   vTaskSuspendAll();
   require(motor);
   bool online = updateStatus(motor);
-  int result = -1;
-  bool deadlineValid = !timed || (int32_t)(expiresAt_ms - xTaskGetTickCount()) > 0;
-  if (online && deadlineValid && fabsf(current_A) <= motor->config.outputLimit) {
+  if (online && fabsf(current_A) <= currentLimit(motor)) {
     can_cancelLatest(motor->config.bus, commandId(&motor->config));
     motor->targetCurrent = current_A;
-    motor->commandTimed = timed;
-    motor->commandExpiresAtMs = expiresAt_ms;
-    result = 0;
+    motor->commandTimed = true;
+    motor->commandExpiresAtMs = xTaskGetTickCount() + MOTOR_DJI_COMMAND_TIMEOUT_MS;
   }
   (void)xTaskResumeAll();
-  return result;
-}
-
-int motor_dji_submit(motor_dji_t *motor, float current_A) { return submit(motor, current_A, false, 0U); }
-
-int motor_dji_submitUntil(motor_dji_t *motor, float current_A, uint32_t expiresAt_ms) {
-  return submit(motor, current_A, true, expiresAt_ms);
 }
 
 void motor_dji_stop(motor_dji_t *motor) {
@@ -335,9 +313,10 @@ bool motor_dji_reset(motor_dji_t *motor) {
   invalidate(motor);
   bool result = feedbackUsable(motor);
   if (result) {
-    motor->measure.accumulatedPosition = 0.0;
     feedback(motor)->totalAngle = 0;
+    updateMeasure(motor);
     motor->online = true;
+    motor->initialResetPending = false;
   }
   (void)xTaskResumeAll();
   return result;

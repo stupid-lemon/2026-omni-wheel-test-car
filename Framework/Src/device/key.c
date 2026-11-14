@@ -5,30 +5,61 @@
 #include <stdint.h>
 
 #include "bsp/gpio.h"
+#include "core/panic.h"
 
 #define KEY_DEBOUNCE_MS 30U
 
-static bool rawPressed, stablePressed;
+static bool stableHigh;
 static uint32_t changedAt_ms;
+static key_callback_t subscriber;
+static void *subscriberContext;
 
-void key_init(void) {
-  rawPressed = stablePressed = !gpio_read(GPIO_KEY);
-  changedAt_ms = xTaskGetTickCount();
+static void edge(gpio_t source, bool high, void *context) {
+  (void)source;
+  (void)context;
+  key_callback_t callback = NULL;
+  void *callbackContext = NULL;
+  UBaseType_t mask = taskENTER_CRITICAL_FROM_ISR();
+  uint32_t now_ms = xTaskGetTickCountFromISR();
+  if (high != stableHigh && (uint32_t)(now_ms - changedAt_ms) >= KEY_DEBOUNCE_MS) {
+    stableHigh = high;
+    changedAt_ms = now_ms;
+    callback = subscriber;
+    callbackContext = subscriberContext;
+  }
+  taskEXIT_CRITICAL_FROM_ISR(mask);
+  if (callback) {
+    callback(high, callbackContext);
+  }
 }
 
-bool key_pollPress(void) {
-  bool pressed = !gpio_read(GPIO_KEY);
-  uint32_t now_ms = xTaskGetTickCount();
-  if (pressed != rawPressed) {
-    rawPressed = pressed;
-    changedAt_ms = now_ms;
-  }
-  if (rawPressed == stablePressed)
-    return false;
-  if ((uint32_t)(now_ms - changedAt_ms) < KEY_DEBOUNCE_MS)
-    return false;
+void key_init(void) {
+  taskENTER_CRITICAL();
+  stableHigh = gpio_read(GPIO_KEY);
+  changedAt_ms = xTaskGetTickCount() - KEY_DEBOUNCE_MS;
+  gpio_registerIrq(GPIO_KEY, edge, NULL);
+  taskEXIT_CRITICAL();
+}
 
-  /* 确认状态变化后消费按压，持有和重复轮询均不重复产生事件。 */
-  stablePressed = rawPressed;
-  return stablePressed;
+key_state_t key_get(void) {
+  taskENTER_CRITICAL();
+  key_state_t state = stableHigh ? KEY_STATE_UNPASSED : KEY_STATE_PASSED;
+  taskEXIT_CRITICAL();
+  return state;
+}
+
+void key_subscribe(key_callback_t callback, void *context) {
+  taskENTER_CRITICAL();
+  if (!callback || subscriber)
+    panic("KEY invalid subscription");
+  subscriber = callback;
+  subscriberContext = context;
+  taskEXIT_CRITICAL();
+}
+
+void key_unsubscribe(void) {
+  taskENTER_CRITICAL();
+  subscriber = NULL;
+  subscriberContext = NULL;
+  taskEXIT_CRITICAL();
 }

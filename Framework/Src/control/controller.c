@@ -7,8 +7,6 @@
 #include "core/dwt.h"
 #include "debug/log.h"
 
-#define CONTROLLER_STACK_WORDS 1024U
-
 static controller_t *instances[CONTROLLER_CAPACITY];
 static unsigned count;
 static bool initialized;
@@ -196,7 +194,7 @@ void controller_init(void) {
   if (initialized)
     debug_panic("CONTROLLER duplicate init");
   initialized = true;
-  if (xTaskCreate(thread, "controller", CONTROLLER_STACK_WORDS, NULL, 32, &worker) != pdPASS)
+  if (xTaskCreate(thread, "controller", 1024U, NULL, 32, &worker) != pdPASS)
     debug_panic("CONTROLLER task creation failed");
 }
 

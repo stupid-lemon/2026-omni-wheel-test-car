@@ -12,17 +12,28 @@
  * 调用方保证上下文与调度状态，接口不重复检测。
  */
 
+/** 业务任务优先级，从低到高；不暴露 RTOS 类型。 */
+typedef enum {
+  OS_PRIORITY_LOW = 8,           /**< 低优先级。 */
+  OS_PRIORITY_BELOW_NORMAL = 16, /**< 低于普通。 */
+  OS_PRIORITY_NORMAL = 24,       /**< 普通业务。 */
+  OS_PRIORITY_ABOVE_NORMAL = 32, /**< 高于普通。 */
+  OS_PRIORITY_HIGH = 40,         /**< 高优先级。 */
+  OS_PRIORITY_REALTIME = 48,     /**< 实时优先级。 */
+} os_priority_t;
+
 /** 业务任务入口，长期运行，不得返回。 */
 typedef void (*os_entry_t)(void *argument);
 
-/** 创建常驻 normal 优先级业务任务；从 heap_4 分配，不提供句柄、退出或删除接口。
+/** 创建指定优先级的常驻业务任务；从 heap_4 分配，不提供句柄、退出或删除接口。
  * 新任务可能在本函数返回前运行；非法参数或创建失败直接 panic。
  * @param name 非空任务名称字符串。
  * @param entry 非空任务入口，不得返回。
  * @param argument 入口参数，可为 NULL；调用方保证使用期间有效。
  * @param stackWords 栈大小，32 位字数；128..65535。调用方验证业务栈水位。
+ * @param priority os_priority_t 中定义的优先级；调用方保证低优先级框架任务能获得运行时间。
  */
-void os_createTask(const char *name, os_entry_t entry, void *argument, uint32_t stackWords);
+void os_createTask(const char *name, os_entry_t entry, void *argument, uint32_t stackWords, os_priority_t priority);
 
 /** @return 启动后的毫秒数，按 uint32_t 回绕。 */
 uint32_t os_getTime(void);
