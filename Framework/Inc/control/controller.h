@@ -9,17 +9,15 @@
  * 浮点输入、配置与状态须有限，不检查 NaN/Inf。单位由回调及连接双方约定。
  *
  * 有 update 时必须持有有效参考；start、setReference 由所属业务任务串行调用。
- * 每轮先处理请求，再计算本轮未处理请求的 RUNNING 节点；pull、update、push 共用以秒计的 dt_s，启动首轮为名义周期，其后为实际间隔。
- * start/stop/reset 每对象一个请求槽，0 接受、-1 拒绝，不等待、不覆盖、不取消。
+ * 每轮按登记顺序处理停止、复位或 RUNNING 节点的计算；pull、update、push 共用以秒计的 dt_s，启动首轮为名义周期，其后为实际间隔。
+ * start 立即进入 RUNNING；stop 和 reset 的钩子由控制线程执行。
  * stop 使输出和参考失效，按 push、update、pull 顺序执行。reset 先 stop，再按 pull、update、push 顺序复位；复位失败后再次 stop。
  * 同一组的钩子全部执行，任一失败则该组失败。
  * 被动节点由其驱动节点独占，先登记被动节点，只启停或复位根节点。
- * 首故障保持到成功 reset；FAULT 不自动恢复。节点停止不撤回设备命令，不表示机械安全输出。
+ * FAULT 仅接受 reset。节点停止不撤回设备命令，不表示机械安全输出。
  * 设备保护和恢复归驱动/设备所属流程；连接执行器必须保留驱动的命令期限。
  *
- * status、input、output 仅供只读观察；业务整组复制用调度锁，input/output 不作为跨线程连接。
- * controller_readOutput 在控制线程读取独立调度上游的最新有效输出，允许相邻轮次错位；按依赖顺序登记，禁止环。
- * 停止、故障、待处理请求或尚未产出结果的上游拒绝读取；框架不自动排序或启停依赖。
+ * state、input、output 仅供只读观察；业务整组复制用调度锁，input/output 不作为跨线程连接。
  * 非法参数、重复登记、容量耗尽和回调内管理操作调用 debug_panic。
  */
 #ifndef RMCB_CONTROLLER_H_
@@ -67,42 +65,19 @@ typedef enum {
   CONTROLLER_STOPPED, /**< 不推进计算。 */
   CONTROLLER_RUNNING, /**< 周期计算。 */
   CONTROLLER_FAULT,   /**< 锁定至成功复位。 */
+  CONTROLLER_PASSIVE,   /**< 首次被动推进后仅由上游驱动。 */
+  CONTROLLER_RESETTING, /**< 已受理复位，等待控制线程完成。 */
+  CONTROLLER_STOPPING,  /**< 已受理停止，等待控制线程完成。 */
 } controller_state_t;
-/** 首故障定位，不描述设备安全状态。 */
-typedef enum {
-  CONTROLLER_ERROR_NONE,
-  CONTROLLER_ERROR_PULL,
-  CONTROLLER_ERROR_UPDATE,
-  CONTROLLER_ERROR_PUSH,
-  CONTROLLER_ERROR_STOP,
-  CONTROLLER_ERROR_RESET,
-} controller_error_t;
-/** 异步请求类型。 */
-typedef enum {
-  CONTROLLER_ACTION_NONE,
-  CONTROLLER_ACTION_START,
-  CONTROLLER_ACTION_STOP,
-  CONTROLLER_ACTION_RESET,
-} controller_action_t;
-/** 只读异步状态，只有模块写入。 */
-typedef struct {
-  controller_state_t state;       /**< 当前状态。 */
-  controller_error_t error;       /**< 首故障，成功 reset 清除。 */
-  controller_action_t pendingAction; /**< 尚未完成的请求，NONE 表示空闲。 */
-  controller_action_t lastAction; /**< 最近完成操作，初态 NONE。 */
-  unsigned char lastActionSucceeded;       /**< 最近操作是否成功。 */
-} controller_status_t;
 /** 调用方静态存储，禁止复制、移动、重复登记或修改内部字段。 */
 struct controller {
-  volatile controller_status_t status; /**< 只读状态，volatile 不保证跨字段一致。 */
+  volatile controller_state_t state;       /**< 当前状态。 */
   volatile float input;                /**< 最近成功取得的输入，单位由 pull 约定。 */
   volatile float output;               /**< 最近成功完成阶段的输出，stop/reset/故障清零。 */
   /** @cond CONTROLLER_STORAGE */
   controller_config_t config;
-  controller_t *owner; /**< 被动节点所属的直接驱动节点。 */
   uint64_t lastComputed_us; /**< 最近成功计算的起点；UINT64_MAX 表示尚无有效输出。 */
   float reference;
-  unsigned char referenceValid;
   /** @endcond */
 };
 /** 创建唯一 AboveNormal 线程，栈 1024 个 32 位字；重复或创建失败停机。 */
@@ -112,11 +87,6 @@ void controller_init(void);
  * @param config 非空配置，至少一个阶段非空。
  */
 void controller_create(controller_t *controller, const controller_config_t *config);
-/** 绑定供回调主动拉取的被动节点，并联动 stop/reset。
- * 两个节点均须已登记、处于 STOPPED、无待处理请求且未被绑定。按从子节点到根节点的顺序绑定。
- * 绑定后由驱动节点的回调调用 controller_pullOutput；仅启动驱动节点。
- */
-void controller_attach(controller_t *controller, controller_t *passive);
 /** 更新最新参考；成功提交的 start 请求会设置初始参考。
  * @param controller 已登记且有 update 的节点。
  * @param value 有限目标，单位由 update 约定。
@@ -126,26 +96,23 @@ void controller_setReference(controller_t *controller, float value);
  * @param controller 已登记对象。
  * @param reference 有限初始参考；绑定参考节点时传给该节点。
  * 无 update 时忽略 reference，可传 0。
- * @return 0 接受，-1 状态不允许或槽忙。
+ * @return 0 接受，-1 状态不允许或请求待处理。
  */
 int controller_start(controller_t *controller, float reference);
-/** 停止推进并执行各阶段的 stop 钩子；FAULT 保留。
- * @param controller 已登记对象。
- * @return 0 接受，-1 槽忙。
+/** 业务任务停止根节点：RUNNING 进入 STOPPING，停止钩子完成后进入 STOPPED 或 FAULT。
+ * 已停止的根节点直接返回成功。作为串级 push.stop 钩子时，在控制线程同步执行下游停止阶段，
+ * 保留下游的 STOPPED 或 PASSIVE 状态。
+ * @param context 已登记的 controller_t 对象指针。
+ * @return 业务调用：0 已受理或已停止，-1 拒绝；串级调用：0 成功，-1 停止钩子失败。
  */
-int controller_stop(controller_t *controller);
-/** 接受 STOPPED/FAULT；先执行停止钩子，再执行各阶段的复位钩子。
- * @param controller 已登记对象。
- * @return 0 接受，-1 状态不允许或槽忙。
+int controller_stop(void *context);
+/** 业务任务复位 STOPPED 或 FAULT 根节点：立即进入 RESETTING，成功后进入 RUNNING 并从下一轮开始计算，失败进入 FAULT。
+ * 停止阶段清零参考值，业务可通过 controller_setReference 更新目标。
+ * 作为串级 push.reset 钩子时，在整条链完成停止后同步执行下游复位，保留下游的 STOPPED 或 PASSIVE 状态。
+ * @param context 已登记的 controller_t 对象指针。
+ * @return 业务调用：0 已受理，-1 拒绝；串级调用：0 成功，-1 复位钩子失败。
  */
-int controller_reset(controller_t *controller);
-/** 可直接绑定 pull 的上游读取操作，仅供控制线程调用，不推进上游。
- * @param context 已登记的上游 controller_t。
- * @param dt_s 下游节点当前步长，s。
- * @param output 非空输出；失败保留。
- * @return 0 最新输出有效，-1 未产出、停止、故障或请求未完成。
- */
-int controller_readOutput(void *context, float dt_s, float *output);
+int controller_reset(void *context);
 /** 按需推进已绑定的被动参考节点，使用 target 和调用方 dt_s。成功写入输出，失败保留输出。
  * 仅供控制线程推进当前节点直接绑定的子节点；成功返回 0，失败返回 -1。
  */
