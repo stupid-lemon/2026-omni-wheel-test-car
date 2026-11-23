@@ -2,7 +2,7 @@
 
 #include "communication_internal.h"
 
-#include "debug/log.h"
+#include "debug/panic.h"
 
 static void validateRx(const communication_t *link, uint16_t command) {
   if ((command ^ link->config.can.receiveId) & link->config.can.receiveMask)

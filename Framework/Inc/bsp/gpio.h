@@ -10,7 +10,6 @@
  * @note 任务上下文，由调用方保证；契约违例调用 panic，可恢复错误计数并返回失败。
  */
 
-#include <stdbool.h>
 #include <stdint.h>
 
 /** 板级命名 GPIO 引脚（输出脚与 EXTI 源统一枚举） */
@@ -27,23 +26,23 @@ typedef enum {
  * @brief EXTI 回调函数原型
  * @note 在 ISR 上下文执行，见 registerIrq。
  */
-typedef void (*gpio_callback_t)(gpio_t source, bool high, void *context);
+typedef void (*gpio_callback_t)(gpio_t source, int high, void *context);
 
 /**
  * @brief 读取引脚原始电平
  * @param[in] pin 板级命名引脚
- * @return true = 高电平；false = 低电平
+ * @return 1 = 高电平；0 = 低电平
  * @note 对全部枚举脚有效（输出脚回读实际电平）。
  */
-bool gpio_read(gpio_t pin);
+int gpio_read(gpio_t pin);
 
 /**
  * @brief 写输出脚
  * @param[in] pin 板级命名引脚（仅输出脚）
- * @param[in] high true = 输出高电平
+ * @param[in] high 非零输出高电平，0 输出低电平
  * @note 误用于非输出脚或参数越界时停机
  */
-void gpio_write(gpio_t pin, bool high);
+void gpio_write(gpio_t pin, int high);
 
 /**
  * @brief 注册 EXTI 中断回调

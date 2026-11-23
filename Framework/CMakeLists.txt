@@ -1,19 +1,17 @@
 cmake_minimum_required(VERSION 3.22)
 enable_language(C ASM)
 
-add_subdirectory(ThirdParty/RTT)
-
 set(RMCB_Core_Src
     Src/core/panic.c
     Src/core/os.c
     Src/core/dwt.c
-)
-set(RMCB_Math_Src
-    Src/math/quaternion.c
+    Src/core/watchdog.c
 )
 set(RMCB_Algorithm_Src
+    Src/algorithm/math_type.c
     Src/algorithm/attitude.c
     Src/algorithm/crc.c
+    Src/algorithm/encode.c
     Src/algorithm/pid.c
     Src/algorithm/planner.c
     Src/algorithm/ringbuffer.c
@@ -40,17 +38,17 @@ set(RMCB_Device_Src
     Src/device/led.c
     Src/device/key.c
 )
+set(RMCB_Daemon_Src
+    Src/daemon/daemon.c
+)
 set(RMCB_Debug_Src
-    Src/debug/log.c
-    Src/debug/vofa.c
+    Src/debug/panic.c
 )
 set(RMCB_Motor_Src
-    Src/motor/service.c
     Src/motor/dji.c
     Src/motor/dm.c
 )
 set(RMCB_Remote_Src
-    Src/remote/remote.c
     Src/remote/dbus.c
     Src/remote/sbus.c
     Src/remote/vt03.c
@@ -64,6 +62,10 @@ set(RMCB_Communication_Src
 )
 set(RMCB_Sensor_Src
     Src/sensor/imu.c
+    Src/sensor/imu_heat.c
+    Src/sensor/imu_sample.c
+    Src/sensor/imu_calibration.c
+    Src/sensor/imu_estimate.c
 )
 set(RMCB_Control_Src
     Src/control/controller.c
@@ -78,15 +80,11 @@ add_library(rmcb_core OBJECT)
 target_sources(rmcb_core PRIVATE ${RMCB_Core_Src})
 target_link_libraries(rmcb_core PUBLIC rmcb_framework PRIVATE stm32cubemx)
 
-add_library(rmcb_math OBJECT)
-target_sources(rmcb_math PRIVATE ${RMCB_Math_Src})
-target_link_libraries(rmcb_math PUBLIC rmcb_framework PRIVATE stm32cubemx)
-
 add_library(rmcb_algorithm OBJECT)
 target_sources(rmcb_algorithm PRIVATE ${RMCB_Algorithm_Src})
 target_link_libraries(rmcb_algorithm PUBLIC rmcb_framework PRIVATE stm32cubemx)
 
-foreach(group Startup Bsp Device)
+foreach(group Startup Bsp Device Daemon)
     string(TOLOWER ${group} group_lower)
     add_library(rmcb_${group_lower} OBJECT)
     target_sources(rmcb_${group_lower} PRIVATE ${RMCB_${group}_Src})
@@ -97,7 +95,7 @@ add_library(rmcb_debug OBJECT)
 target_sources(rmcb_debug PRIVATE ${RMCB_Debug_Src})
 target_link_libraries(rmcb_debug
     PUBLIC rmcb_framework
-    PRIVATE stm32cubemx SEGGER_RTT
+    PRIVATE stm32cubemx
 )
 
 add_library(rmcb_motor OBJECT)
@@ -123,11 +121,11 @@ target_link_libraries(rmcb_control PUBLIC rmcb_framework PRIVATE stm32cubemx)
 # Add framework objects to the firmware target
 target_link_libraries(${CMAKE_PROJECT_NAME}
     rmcb_core
-    rmcb_math
     rmcb_algorithm
     rmcb_startup
     rmcb_bsp
     rmcb_device
+    rmcb_daemon
     rmcb_debug
     rmcb_motor
     rmcb_remote

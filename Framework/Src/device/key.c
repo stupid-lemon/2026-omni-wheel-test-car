@@ -9,36 +9,38 @@
 
 #define KEY_DEBOUNCE_MS 30U
 
-static bool stableHigh;
-static uint32_t changedAt_ms;
+static int stableHigh;
 static key_callback_t subscriber;
 static void *subscriberContext;
 
-static void edge(gpio_t source, bool high, void *context) {
-  (void)source;
-  (void)context;
-  key_callback_t callback = NULL;
-  void *callbackContext = NULL;
-  UBaseType_t mask = taskENTER_CRITICAL_FROM_ISR();
-  uint32_t now_ms = xTaskGetTickCountFromISR();
-  if (high != stableHigh && (uint32_t)(now_ms - changedAt_ms) >= KEY_DEBOUNCE_MS) {
-    stableHigh = high;
-    changedAt_ms = now_ms;
-    callback = subscriber;
-    callbackContext = subscriberContext;
-  }
-  taskEXIT_CRITICAL_FROM_ISR(mask);
-  if (callback) {
-    callback(high, callbackContext);
+static void keyTask(void *argument) {
+  (void)argument;
+  int candidateHigh = stableHigh;
+  uint32_t changedAt_ms = xTaskGetTickCount();
+  for (;;) {
+    int high = gpio_read(GPIO_KEY);
+    uint32_t now_ms = xTaskGetTickCount();
+    if (high != candidateHigh) {
+      candidateHigh = high;
+      changedAt_ms = now_ms;
+    }
+    /* 发布与短回调共同持调度锁，取消订阅返回后不会留下旧回调。 */
+    vTaskSuspendAll();
+    if (high != stableHigh && (uint32_t)(now_ms - changedAt_ms) >= KEY_DEBOUNCE_MS) {
+      stableHigh = high;
+      if (subscriber) {
+        subscriber(high, subscriberContext);
+      }
+    }
+    (void)xTaskResumeAll();
+    vTaskDelay(pdMS_TO_TICKS(1U));
   }
 }
 
 void key_init(void) {
-  taskENTER_CRITICAL();
   stableHigh = gpio_read(GPIO_KEY);
-  changedAt_ms = xTaskGetTickCount() - KEY_DEBOUNCE_MS;
-  gpio_registerIrq(GPIO_KEY, edge, NULL);
-  taskEXIT_CRITICAL();
+  if (xTaskCreate(keyTask, "key", 256U, NULL, 16, NULL) != pdPASS)
+    panic("KEY task creation failed");
 }
 
 key_state_t key_get(void) {

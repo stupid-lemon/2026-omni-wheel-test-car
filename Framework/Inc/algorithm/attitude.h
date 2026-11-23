@@ -7,7 +7,7 @@
 #ifndef RMCB_ATTITUDE_H_
 #define RMCB_ATTITUDE_H_
 
-#include "math/quaternion.h"
+#include "algorithm/math_type.h"
 
 /** 六轴 Mahony 解算状态；由调用方持有，同一实例须串行使用。
  * 字段由模块维护；仅 kp/ki 可在两次调用之间改为非负值。

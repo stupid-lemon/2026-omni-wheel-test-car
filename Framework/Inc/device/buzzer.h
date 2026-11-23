@@ -6,7 +6,6 @@
 #ifndef RMCB_BUZZER_H_
 #define RMCB_BUZZER_H_
 
-#include <stdbool.h>
 #include <stdint.h>
 
 /** 板载蜂鸣器，由 RTOS 任务串行调用。pwm 初始化后可用。
@@ -24,8 +23,8 @@
 int buzzer_setTone(uint32_t frequencyHz, float duty);
 
 /** 清零占空比并停止通道。
- * @return 停止成功返回 true，否则返回 false。
+ * @return 停止成功返回 1，否则返回 0。
  */
-bool buzzer_stop(void);
+int buzzer_stop(void);
 
 #endif /* RMCB_BUZZER_H_ */

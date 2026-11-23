@@ -1,12 +1,12 @@
 #include "control/pid_adapter.h"
 
 #include "algorithm/pid.h"
-#include "debug/log.h"
+#include "debug/panic.h"
 
-int controller_pid_update(void *context, const controller_cycle_t *cycle, float reference, float input, float *output) {
-  if (!context || !cycle || !output)
+int controller_pid_update(void *context, float dt_s, float reference, float input, float *output) {
+  if (!context || !output)
     debug_panic("CONTROLLER_PID invalid callback argument");
-  *output = pid_step(context, reference, input, cycle->dt_s);
+  *output = pid_step(context, reference, input, dt_s);
   return 0;
 }
 

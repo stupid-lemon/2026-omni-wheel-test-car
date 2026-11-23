@@ -3,13 +3,13 @@
 #include "communication_internal.h"
 #include <string.h>
 
-#include "debug/log.h"
+#include "debug/panic.h"
 
 #define THREAD_PERIOD_MS 1U
 #define IMMEDIATE_BUDGET 2U
 #define PERIODIC_BUDGET 2U
 
-static bool initialized;
+static int initialized;
 static communication_t *links[COMMUNICATION_LINK_CAPACITY];
 static size_t linkCount;
 /* 仅 communicationTx 使用，所有链路串行共享。 */
@@ -51,7 +51,7 @@ static int transmit(communication_t *link, uint16_t command, const void *data, s
 static void sendImmediate(communication_t *link) {
   for (size_t budget = 0; budget < IMMEDIATE_BUDGET; ++budget) {
     uint32_t tail = loadIndex(&link->sendTail);
-    bool available = tail != loadIndex(&link->sendHead);
+    int available = tail != loadIndex(&link->sendHead);
     if (!available)
       break;
     size_t index = tail % COMMUNICATION_SEND_CAPACITY;
@@ -69,7 +69,7 @@ static void sendPeriodic(communication_t *link) {
     if ((uint32_t)(now_ms - link->tx[i].lastCycleMs) < link->tx[i].config.periodMs)
       continue;
     link->tx[i].lastCycleMs = now_ms;
-    link->tx[i].pending = true;
+    link->tx[i].pending = 1;
   }
   size_t budget = PERIODIC_BUDGET;
   for (size_t visited = 0; visited < count && budget; ++visited) {
@@ -85,9 +85,9 @@ static void sendPeriodic(communication_t *link) {
       debug_panic("communication Tx length");
     if (!length) {
       countStat(&link->stats.txSkipped);
-      link->tx[i].pending = false;
+      link->tx[i].pending = 0;
     } else if (transmit(link, link->tx[i].command, payload, length) == 0) {
-      link->tx[i].pending = false;
+      link->tx[i].pending = 0;
     } else
       break;
   }
@@ -115,7 +115,7 @@ void communication_init(void) {
   if (xTaskCreate(communicationRx, "communicationRx", 384U, NULL, 16, NULL) != pdPASS ||
       xTaskCreate(communicationTx, "communicationTx", 384U, NULL, 16, NULL) != pdPASS)
     debug_panic("communication task create failed");
-  initialized = true;
+  initialized = 1;
 }
 
 void communication_create(communication_t *link, const communication_protocol_t *protocol,
@@ -140,11 +140,22 @@ void communication_create(communication_t *link, const communication_protocol_t 
   storeCount(&linkCount, index + 1U);
 }
 
-static bool overlaps(const void *left, size_t leftSize, const void *right, size_t rightSize) {
+const watchdog_t *communication_monitorRx(communication_t *link, uint32_t command, uint32_t timeout_ms) {
+  requireLink(link);
+  if (link->rxWatchdog || (command != COMMUNICATION_ANY_RX_COMMAND && command > link->protocol->commandMax))
+    debug_panic("communication Rx monitor configuration");
+  vTaskSuspendAll();
+  link->monitoredRxCommand = command;
+  link->rxWatchdog = watchdog_register(timeout_ms);
+  (void)xTaskResumeAll();
+  return link->rxWatchdog;
+}
+
+static int overlaps(const void *left, size_t leftSize, const void *right, size_t rightSize) {
   if (!left || !right)
-    return false;
+    return 0;
   if (!leftSize || !rightSize)
-    return false;
+    return 0;
   uintptr_t a = (uintptr_t)left, b = (uintptr_t)right;
   return a <= b ? b - a < leftSize : a - b < rightSize;
 }
@@ -218,8 +229,8 @@ void communication_deliver(communication_t *link, const communication_message_t 
       return;
     }
     communication_message_t view = *message;
+    vTaskSuspendAll();
     if (rx->storage) {
-      vTaskSuspendAll();
       if (message->length) {
         memcpy(rx->storage, message->data, message->length);
       }
@@ -227,8 +238,11 @@ void communication_deliver(communication_t *link, const communication_message_t 
         memset((uint8_t *)rx->storage + message->length, 0, rx->maxLength - message->length);
       }
       view.data = rx->storage;
-      (void)xTaskResumeAll();
     }
+    if (link->rxWatchdog &&
+        (link->monitoredRxCommand == COMMUNICATION_ANY_RX_COMMAND || link->monitoredRxCommand == message->command))
+      watchdog_feed(link->rxWatchdog, message->receivedAtMs);
+    (void)xTaskResumeAll();
     countStat(&link->stats.rxDelivered);
     if (rx->callback) {
       rx->callback(&view, rx->context);

@@ -24,6 +24,6 @@ float smoother_step(smoother_t *state, float input, float dt_s) {
     value = (1.0f - alpha) * state->value + alpha * input;
   }
   state->value = value;
-  state->initialized = true;
+  state->initialized = 1;
   return value;
 }

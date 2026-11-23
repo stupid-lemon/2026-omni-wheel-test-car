@@ -4,7 +4,6 @@
 #include "main.h"
 #include "semphr.h"
 #include "task.h"
-#include <stdbool.h>
 #include <string.h>
 
 #include "core/panic.h"
@@ -34,7 +33,7 @@ static SemaphoreHandle_t spiMutexHandle;
 static StaticSemaphore_t spiMutex_cb;
 static SemaphoreHandle_t dmaDoneHandle;
 static StaticSemaphore_t dmaDone_cb;
-static volatile bool dmaActive;
+static volatile int dmaActive;
 static volatile int dmaResult;
 static uint8_t scratchTx[SPI_SCRATCH_SIZE];
 static uint8_t scratchRx[SPI_SCRATCH_SIZE];
@@ -91,7 +90,7 @@ static unsigned transferChunk(spi_t device, const spi_segment_t *segment, size_t
   }
   (void)xSemaphoreTake(dmaDoneHandle, 0U);
   dmaResult = 0;
-  dmaActive = true;
+  dmaActive = 1;
   unsigned failure =
       HAL_SPI_TransmitReceive_DMA(&hspi1, scratchTx, scratchRx, (uint16_t)length) == HAL_OK ? 0U : SPI_TRANSFER_ERROR;
   if (!failure) {
@@ -107,7 +106,7 @@ static unsigned transferChunk(spi_t device, const spi_segment_t *segment, size_t
       failure |= SPI_TRANSFER_ERROR;
     }
   }
-  dmaActive = false;
+  dmaActive = 0;
   if (failure) {
     recordFailure(device, failure);
     if (HAL_SPI_Abort(&hspi1) != HAL_OK)

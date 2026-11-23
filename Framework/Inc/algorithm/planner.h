@@ -8,7 +8,6 @@
 #ifndef RMCB_PLANNER_H_
 #define RMCB_PLANNER_H_
 
-#include <stdbool.h>
 
 /** 默认运动限制。 */
 typedef struct {
@@ -42,7 +41,7 @@ typedef struct {
   double elapsed;                /**< 当前轨迹已推进的秒数。 */
   double total;                  /**< 当前轨迹总秒数。 */
   unsigned count;                /**< 有效段数。 */
-  bool hasGoal;                  /**< reset 后为 false，setGoal 后为 true。 */
+  unsigned char hasGoal;                  /**< reset 后为 0，setGoal 后为 1。 */
 } planner_t;
 
 /** 复制配置并设置初始参考，无目标；允许初始速度超过默认上限。
@@ -81,9 +80,9 @@ planner_reference_t planner_step(planner_t *state, float dt);
  */
 planner_reference_t planner_getReference(const planner_t *state);
 
-/** @param state 已创建状态；NULL 返回 false。
- * @return 存在目标且规划时间已走完返回 true；不表示设备实际到达。
+/** @param state 已创建状态；NULL 返回 0。
+ * @return 存在目标且规划时间已走完返回 1；不表示设备实际到达。
  */
-bool planner_isReached(const planner_t *state);
+int planner_isReached(const planner_t *state);
 
 #endif

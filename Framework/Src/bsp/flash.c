@@ -4,7 +4,6 @@
 #include "main.h"
 #include "semphr.h"
 #include "task.h"
-#include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -47,7 +46,7 @@ volatile flash_stats_t flash_stats[1];
 static const uint32_t bases[2] = {0x080C0000UL, 0x080E0000UL};
 static flash_index_t indexTable[FLASH_MAX_KEYS];
 static uint32_t activeBank = NO_BANK, nextSlot, keyCount, generation;
-static bool initialized;
+static int initialized;
 
 static const flash_slot_t *slotAddress(uint32_t bank, uint32_t slot) {
   return (const flash_slot_t *)(uintptr_t)(bases[bank] + slot * SLOT_BYTES);
@@ -65,11 +64,11 @@ static uint16_t crc16(const void *data, size_t size) {
   return crc;
 }
 
-static bool validSlot(const flash_slot_t *slot, uint8_t magic) {
+static int validSlot(const flash_slot_t *slot, uint8_t magic) {
   if (slot->magic != magic || slot->committed != COMMITTED)
-    return false;
+    return 0;
   if (slot->crc != crc16(&slot->key, SLOT_BYTES - offsetof(flash_slot_t, key))) {
-    return false;
+    return 0;
   } else {
     return magic == BANK_MAGIC || (slot->size > 0U && slot->size <= FLASH_DATA_SIZE);
   }
@@ -89,13 +88,13 @@ static uint32_t findKey(uint16_t key) {
   return keyCount;
 }
 
-static bool erasedSlot(const flash_slot_t *slot) {
+static int erasedSlot(const flash_slot_t *slot) {
   const uint8_t *bytes = (const uint8_t *)slot;
   for (unsigned i = 0; i < SLOT_BYTES; ++i) {
     if (bytes[i] != ERASED)
-      return false;
+      return 0;
   }
-  return true;
+  return 1;
 }
 
 static void scanBank(void) {
@@ -126,8 +125,8 @@ void flash_init(void) {
   flashMutexHandle = xSemaphoreCreateMutexStatic(&flashMutex_cb);
   if (!flashMutexHandle)
     panic("Flash mutex creation failed");
-  bool a = validSlot(slotAddress(0U, 0U), BANK_MAGIC);
-  bool b = validSlot(slotAddress(1U, 0U), BANK_MAGIC);
+  int a = validSlot(slotAddress(0U, 0U), BANK_MAGIC);
+  int b = validSlot(slotAddress(1U, 0U), BANK_MAGIC);
   if (a && b) {
     uint32_t delta = bankGeneration(1U) - bankGeneration(0U);
     activeBank = delta != 0U && delta < 0x80000000U ? 1U : 0U;
@@ -138,7 +137,7 @@ void flash_init(void) {
     generation = bankGeneration(activeBank);
     scanBank();
   }
-  initialized = true;
+  initialized = 1;
 }
 
 static void acquire(void) {

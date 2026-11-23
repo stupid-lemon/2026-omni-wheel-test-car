@@ -340,7 +340,7 @@
               <MiscControls></MiscControls>
               <Define>USE_HAL_DRIVER,STM32F407xx</Define>
               <Undefine></Undefine>
-              <IncludePath>../Core/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32F4xx/Include;../Drivers/CMSIS/Include;../USB_DEVICE/App;../USB_DEVICE/Target;../Middlewares/Third_Party/FreeRTOS/Source/include;../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS_V2;../Middlewares/Third_Party/FreeRTOS/Source/portable/GCC/ARM_CM4F;../Middlewares/ST/STM32_USB_Device_Library/Core/Inc;../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc;../Application/Inc;../Framework/Inc;../Framework/ThirdParty/RTT/RTT;../Framework/ThirdParty/RTT/Config</IncludePath>
+              <IncludePath>../Core/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32F4xx/Include;../Drivers/CMSIS/Include;../USB_DEVICE/App;../USB_DEVICE/Target;../Middlewares/Third_Party/FreeRTOS/Source/include;../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS_V2;../Middlewares/Third_Party/FreeRTOS/Source/portable/GCC/ARM_CM4F;../Middlewares/ST/STM32_USB_Device_Library/Core/Inc;../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc;../Application/Inc;../Framework/Inc</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -1917,59 +1917,6 @@
           </Files>
         </Group>
         <Group>
-          <GroupName>Framework/ThirdParty/RTT</GroupName>
-          <Files>
-            <File>
-              <FileName>SEGGER_RTT.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/ThirdParty/RTT/RTT/SEGGER_RTT.c</FilePath>
-            </File>
-            <File>
-              <FileName>SEGGER_RTT_ASM_ARMv7M.S</FileName>
-              <FileType>2</FileType>
-              <FilePath>../Framework/ThirdParty/RTT/RTT/SEGGER_RTT_ASM_ARMv7M.S</FilePath>
-              <FileOption>
-                <CommonProperty>
-                  <UseCPPCompiler>2</UseCPPCompiler>
-                  <RVCTCodeConst>0</RVCTCodeConst>
-                  <RVCTZI>0</RVCTZI>
-                  <RVCTOtherData>0</RVCTOtherData>
-                  <ModuleSelection>0</ModuleSelection>
-                  <IncludeInBuild>1</IncludeInBuild>
-                  <AlwaysBuild>0</AlwaysBuild>
-                  <GenerateAssemblyFile>0</GenerateAssemblyFile>
-                  <AssembleAssemblyFile>0</AssembleAssemblyFile>
-                  <PublicsOnly>0</PublicsOnly>
-                  <StopOnExitCode>3</StopOnExitCode>
-                  <CustomArgument></CustomArgument>
-                  <IncludeLibraryModules></IncludeLibraryModules>
-                  <ComprImg>1</ComprImg>
-                </CommonProperty>
-                <FileArmAds>
-                  <Aads>
-                    <interw>1</interw>
-                    <Ropi>0</Ropi>
-                    <Rwpi>0</Rwpi>
-                    <thumb>0</thumb>
-                    <SplitLS>0</SplitLS>
-                    <SwStkChk>0</SwStkChk>
-                    <NoWarn>0</NoWarn>
-                    <uSurpInc>0</uSurpInc>
-                    <useXO>0</useXO>
-                    <ClangAsOpt>2</ClangAsOpt>
-                    <VariousControls>
-                      <MiscControls>-x assembler-with-cpp</MiscControls>
-                      <Define></Define>
-                      <Undefine></Undefine>
-                      <IncludePath>../Framework/ThirdParty/RTT/RTT;../Framework/ThirdParty/RTT/Config</IncludePath>
-                    </VariousControls>
-                  </Aads>
-                </FileArmAds>
-              </FileOption>
-            </File>
-          </Files>
-        </Group>
-        <Group>
           <GroupName>Framework/core</GroupName>
           <Files>
             <File>
@@ -1988,6 +1935,11 @@
               <FilePath>../Framework/Src/core/dwt.c</FilePath>
             </File>
             <File>
+              <FileName>watchdog.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Framework/Src/core/watchdog.c</FilePath>
+            </File>
+            <File>
               <FileName>os.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Framework/Src/core/os.c</FilePath>
@@ -1995,18 +1947,13 @@
           </Files>
         </Group>
         <Group>
-          <GroupName>Framework/math</GroupName>
-          <Files>
-            <File>
-              <FileName>quaternion.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/math/quaternion.c</FilePath>
-            </File>
-          </Files>
-        </Group>
-        <Group>
           <GroupName>Framework/algorithm</GroupName>
           <Files>
+            <File>
+              <FileName>math_type.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Framework/Src/algorithm/math_type.c</FilePath>
+            </File>
             <File>
               <FileName>attitude.c</FileName>
               <FileType>1</FileType>
@@ -2016,6 +1963,11 @@
               <FileName>crc.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Framework/Src/algorithm/crc.c</FilePath>
+            </File>
+            <File>
+              <FileName>encode.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Framework/Src/algorithm/encode.c</FilePath>
             </File>
             <File>
               <FileName>pid.c</FileName>
@@ -2123,25 +2075,15 @@
           <GroupName>Framework/debug</GroupName>
           <Files>
             <File>
-              <FileName>log.c</FileName>
+              <FileName>panic.c</FileName>
               <FileType>1</FileType>
-              <FilePath>../Framework/Src/debug/log.c</FilePath>
-            </File>
-            <File>
-              <FileName>vofa.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/debug/vofa.c</FilePath>
+              <FilePath>../Framework/Src/debug/panic.c</FilePath>
             </File>
           </Files>
         </Group>
         <Group>
           <GroupName>Framework/motor</GroupName>
           <Files>
-            <File>
-              <FileName>service.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/motor/service.c</FilePath>
-            </File>
             <File>
               <FileName>dji.c</FileName>
               <FileType>1</FileType>
@@ -2161,11 +2103,6 @@
               <FileName>dbus.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Framework/Src/remote/dbus.c</FilePath>
-            </File>
-            <File>
-              <FileName>remote.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/remote/remote.c</FilePath>
             </File>
             <File>
               <FileName>sbus.c</FileName>
@@ -2217,6 +2154,26 @@
               <FileType>1</FileType>
               <FilePath>../Framework/Src/sensor/imu.c</FilePath>
             </File>
+            <File>
+              <FileName>imu_heat.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Framework/Src/sensor/imu_heat.c</FilePath>
+            </File>
+            <File>
+              <FileName>imu_sample.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Framework/Src/sensor/imu_sample.c</FilePath>
+            </File>
+            <File>
+              <FileName>imu_calibration.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Framework/Src/sensor/imu_calibration.c</FilePath>
+            </File>
+            <File>
+              <FileName>imu_estimate.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Framework/Src/sensor/imu_estimate.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
@@ -2240,27 +2197,22 @@
           </Files>
         </Group>
         <Group>
+          <GroupName>Framework/daemon</GroupName>
+          <Files>
+            <File>
+              <FileName>daemon.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Framework/Src/daemon/daemon.c</FilePath>
+            </File>
+          </Files>
+        </Group>
+        <Group>
           <GroupName>Application</GroupName>
           <Files>
             <File>
               <FileName>robot_main.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Application/Src/robot_main.c</FilePath>
-            </File>
-            <File>
-              <FileName>pid_example.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Application/Src/pid_example.c</FilePath>
-            </File>
-            <File>
-              <FileName>motor_example.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Application/Src/motor_example.c</FilePath>
-            </File>
-            <File>
-              <FileName>key_example.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Application/Src/key_example.c</FilePath>
             </File>
           </Files>
         </Group>

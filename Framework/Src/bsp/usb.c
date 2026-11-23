@@ -5,7 +5,6 @@
 #include "task.h"
 #include "usb_device.h"
 #include "usbd_cdc_if.h"
-#include <stdbool.h>
 #include <string.h>
 
 #include "algorithm/ringbuffer.h"
@@ -18,7 +17,7 @@ extern USBD_HandleTypeDef hUsbDeviceFS;
 static uint8_t rxStorage[512];
 static ringbuffer_t rx;
 static uint8_t tx[512];
-static bool txReserved;
+static int txReserved;
 volatile usb_stats_t usb_stats[1];
 
 void usb_init(void) { ringbuffer_create(&rx, rxStorage, sizeof(rxStorage)); }
@@ -52,7 +51,7 @@ int usb_write(const uint8_t *data, size_t length) {
     taskEXIT_CRITICAL();
     return -1;
   }
-  txReserved = true;
+  txReserved = 1;
   taskEXIT_CRITICAL();
 
   memcpy(tx, data, length);
@@ -62,7 +61,7 @@ int usb_write(const uint8_t *data, size_t length) {
   if (hUsbDeviceFS.dev_state == USBD_STATE_CONFIGURED && hUsbDeviceFS.pClassData != NULL) {
     result = CDC_Transmit_FS(tx, (uint16_t)length);
   }
-  txReserved = false;
+  txReserved = 0;
   if (result != USBD_OK) {
     usb_stats[0].tx_dropped += (uint32_t)length;
   }

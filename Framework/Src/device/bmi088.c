@@ -3,10 +3,10 @@
 #include "FreeRTOS.h"
 #include "semphr.h"
 #include "task.h"
-#include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
 
+#include "algorithm/encode.h"
 #include "bsp/gpio.h"
 #include "bsp/spi.h"
 #include "core/dwt.h"
@@ -40,13 +40,13 @@ static const register_value_t gyroConfig[] = {
     {0x18, 0x01}, /* INT3_INT4_IO_MAP: DRDY -> INT3 */
 };
 
-static bool initialized;
+static int initialized;
 
 static SemaphoreHandle_t drdyHandle;
 static StaticSemaphore_t drdy_cb;
 static volatile bmi088_event_t accelEvent, gyroEvent;
-static bool eventsInitialized;
-static void onIrq(gpio_t source, bool high, void *context) {
+static int eventsInitialized;
+static void onIrq(gpio_t source, int high, void *context) {
   (void)high;
   (void)context;
   volatile bmi088_event_t *event = source == GPIO_ACCEL_INT ? &accelEvent : &gyroEvent;
@@ -128,13 +128,13 @@ void bmi088_init(void) {
     drdyHandle = xSemaphoreCreateBinaryStatic(&drdy_cb);
     if (!drdyHandle)
       panic("IMU semaphore creation failed");
-    eventsInitialized = true;
+    eventsInitialized = 1;
     gpio_registerIrq(GPIO_ACCEL_INT, onIrq, NULL);
     gpio_registerIrq(GPIO_GYRO_INT, onIrq, NULL);
   }
   /* 唤醒、复位并回读配置后才开放读取。 */
   uint8_t ignored;
-  initialized = false;
+  initialized = 0;
   delayMs(80);
   /* 首次加计读仅用于产生 CS 上升沿，切换到 SPI 模式。 */
   if (readRegisters(SPI_IMU_ACC, 0x00, &ignored, 1) != 0)
@@ -154,12 +154,7 @@ void bmi088_init(void) {
       configure(SPI_IMU_GYRO, gyroConfig, sizeof(gyroConfig) / sizeof(gyroConfig[0])) != 0)
     panic("BMI088 configuration failed");
   delayMs(80);
-  initialized = true;
-}
-
-static int32_t decodeSigned16(const uint8_t *data) {
-  uint32_t value = (uint32_t)data[0] | ((uint32_t)data[1] << 8);
-  return value >= 0x8000U ? (int32_t)value - 65536 : (int32_t)value;
+  initialized = 1;
 }
 
 static int readVector(spi_t device, uint8_t reg, float scale, float out[3]) {
@@ -168,7 +163,7 @@ static int readVector(spi_t device, uint8_t reg, float scale, float out[3]) {
     return -1;
   float result[3];
   for (unsigned i = 0; i < 3; ++i) {
-    result[i] = (float)decodeSigned16(&bytes[2U * i]) * scale;
+    result[i] = (float)encode_readI16Le(&bytes[2U * i]) * scale;
   }
   memcpy(out, result, sizeof(result));
   return 0;

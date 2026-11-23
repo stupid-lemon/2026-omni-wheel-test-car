@@ -1,11 +1,11 @@
 /**
  * @file motor/dm.h
  * @brief DM-J3507-2EC 传统 CAN 三模式控制。
- * @details 先 motor_init，再登记零初始化且持续有效的对象；允许运行期追加，无协议独立 init、注销、销毁或模式切换。
+ * @details 先 motor_dm_init，再登记零初始化且持续有效的对象；允许运行期追加，无注销、销毁或模式切换。
  * 登记后不得复制、移动或改字段。业务接口由同一 RTOS 控制任务串行调用，禁止 ISR。
  * CAN 任务直接解析、发布测量与累计位置，无组件原始帧队列，read 不推进解析。
- * 回调与业务用短时调度锁保护一致性，不屏蔽 ISR、不阻塞或等待外设。统一线程推进核对、管理和运动发送，
- * 见 motor/service.h；不保证跨电机原子更新。
+ * 回调与业务用短时调度锁保护一致性，不屏蔽 ISR、不阻塞或等待外设。独立 dmMotor 线程推进核对、管理和运动发送，
+ * 由 motor_dm_init 创建；不保证跨电机原子更新。
  *
  * ## 协议与配置
  * 传统 1 Mbps 标准 CAN，电调须预设模式；不实现 CAN FD、参数写入、保存零位或力位混合模式。
@@ -33,7 +33,7 @@
  * 接收时间为 ISR 搬运的 RTOS 毫秒，非设备采样时间；超时宏范围 (0, 2^31) ms。
  * CAN 队列/FIFO 丢帧使同总线尚未越过丢帧时刻的测量保守失效。
  * 丢帧、非法反馈、超时或设备故障锁定离线、撤销目标；后续反馈不自动恢复。
- * hasFeedback 表示已有合法反馈，online 表示测量整体在线；离线读取失败保留输出，设备状态仍更新以处理管理请求。
+ * 反馈看门狗跟踪合法反馈时效，online 表示测量整体在线；离线读取失败保留输出，设备状态仍更新以处理管理请求。
  * reset 要求合法、新鲜、无故障且晚于最近有效丢帧时刻的反馈，同毫秒拒绝；不等新帧、不清 CAN 队列、不写设备零位。
  * 成功后累计位移为零，不自动使能；具体状态条件见 motor_dm_reset。
  *
@@ -41,7 +41,7 @@
  * 核对通过后可先使能以获得反馈；首次有效反馈自动 reset；在线状态发起使能会在确认后自动重建基准，故障离线恢复须显式 reset 再提交目标。使能确认须晚于本次请求首次成功入队，重复请求不续期。
  * 使能/清故障超时转停用，每 20 ms 重试到新反馈确认；管理命令使用所选模式 CAN ID。
  * READY 不发运动目标、不设首个目标期限，成功 submit 后 ACTIVE 才周期发送。
- * 反馈超时、退出使能或故障撤销目标并请求停用，由 motor 线程重试；重连、清故障、使能不解除测量离线或恢复旧目标。
+ * 反馈超时、退出使能或故障撤销目标并请求停用，由 dmMotor 线程重试；重连、清故障、使能不解除测量离线或恢复旧目标。
  * stop 不发送全零位置目标。目标持续到替换、停止或故障，不按提交时间过期；状态不允许或超限返回 -1，保留旧目标。
  * 调用方保证配置和命令所用浮点值有限，编解码及坐标换算可表示、非零比例不下溢；模块不检查有限性。
  * 非法对象、模式/范围配置、重复登记或预算耗尽调用 debug_panic，不静默裁剪目标。
@@ -56,7 +56,7 @@
 #define RMCB_MOTOR_DM_H_
 
 #include "bsp/can.h"
-#include <stdbool.h>
+#include "core/watchdog.h"
 #include <stdint.h>
 
 /** 本驱动全部电机的反馈超时，单位 ms。 */
@@ -148,24 +148,30 @@ typedef struct motor_dm {
   motor_dm_measure_t measure;
   motor_dm_command_t command;
   uint16_t lastPositionRaw; /* 原始位置编码基准。 */
-  bool hasFeedback;         /* 已收到合法反馈，可在新鲜度检查后用作复位基准。 */
-  bool initialResetPending; /* 首次满足复位条件的反馈自动复位，成功后不再自动恢复。 */
-  bool enableResetPending;  /* 在线状态发起使能后，核对及使能确认完成时重新建立基准。 */
-  bool online;
+  watchdog_t *feedbackWatchdog;
+  unsigned char initialResetPending; /* 首次满足复位条件的反馈自动复位，成功后不再自动恢复。 */
+  unsigned char enableResetPending;  /* 在线状态发起使能后，核对及使能确认完成时重新建立基准。 */
+  unsigned char online;
   motor_dm_phase_t phase;
   uint32_t requestedAtMs;     /* 管理请求开始时间，用于总超时。 */
   uint32_t firstEnqueuedAtMs; /* 首次成功入队时间，用于拒绝旧反馈确认。 */
   uint32_t lastEnqueuedAtMs;  /* 最近成功入队时间，用于重试间隔。 */
   motor_dm_protocol_state_t protocolState;
   uint8_t protocolIndex; /* 依次核对 CTRL_MODE、PMAX、VMAX、TMAX。 */
-  bool protocolWaiting;
+  unsigned char protocolWaiting;
   uint32_t protocolStartedAtMs;
   uint32_t protocolFirstEnqueuedAtMs;
   uint32_t protocolLastEnqueuedAtMs;
   /** @endcond */
 } motor_dm_t;
 
-/** 登记调用方持有的对象，要求已经调用 motor_init；协议核对可能先于本函数返回开始。
+/** 在 RTOS 任务中、调度未锁定时初始化一次，须先于本模块电机登记。
+ * 创建 AboveNormal 优先级 dmMotor 线程，栈 512 个 32 位字，周期 1 ms；重复初始化或创建失败停机。
+ * 不登记电机，空线程不提交 CAN 帧；后续支持在运行期追加对象。
+ */
+void motor_dm_init(void);
+
+/** 登记调用方持有的对象，要求已经调用 motor_dm_init；协议核对可能先于本函数返回开始。
  * 登记后等待协议核对通过，在 IDLE/READY 收到新鲜、无故障且通过丢帧检查的反馈时自动完成首次 reset，不自动使能。
  * @param[in,out] motor 零初始化、持续有效的对象，禁止重复登记和复制。
  * @param[in] config 非空配置，登记时复制，不发送运动命令。
@@ -174,9 +180,9 @@ void motor_dm_create(motor_dm_t *motor, const motor_dm_config_t *config);
 /** 读取 CAN 回调发布的一致测量快照。
  * @param[in,out] motor 已登记对象。
  * @param[out] out 非空输出，失败时保持不变。
- * @return 首次自动或后续显式 reset 后测量整体在线时返回 true；故障或连续性丢失返回 false。
+ * @return 首次自动或后续显式 reset 后测量整体在线时返回 1；故障或连续性丢失返回 0。
  */
-bool motor_dm_getMeasure(motor_dm_t *motor, motor_dm_measure_t *out);
+int motor_dm_getMeasure(motor_dm_t *motor, motor_dm_measure_t *out);
 /** 提交登记模式的最新命令。
  * @param[in,out] motor 已登记对象。
  * @param[in] command 非空命令，只校验并使用当前模式需要的字段。
@@ -195,16 +201,16 @@ int motor_dm_requestEnable(motor_dm_t *motor);
  * @return 0 请求接受；-1 状态不允许；500 ms 无确认转停用。
  */
 int motor_dm_requestClearFault(motor_dm_t *motor);
-/** 清除目标并请求电调停用；motor 线程每 20 ms 重试到确认，不改变测量在线状态。
+/** 清除目标并请求电调停用；dmMotor 线程每 20 ms 重试到确认，不改变测量在线状态。
  * @param[in,out] motor 已登记对象；不能撤回硬件邮箱中的帧。
  */
 void motor_dm_stop(motor_dm_t *motor);
 /** 同步复位：以最近合法新鲜反馈重建累计零点，不自动使能。
  * @param[in,out] motor 已登记对象。
- * @return IDLE/READY 且反馈无故障、有效时恢复在线并返回 true；否则返回 false。
- * 正在输出时先请求停用并返回 false；无有效基准时保持离线。重连不自动恢复在线。
- * 协议核对失败或超时时重新开始核对并返回 false；须等待核对和新反馈后再次显式复位。
+ * @return IDLE/READY 且反馈无故障、有效时恢复在线并返回 1；否则返回 0。
+ * 正在输出时先请求停用并返回 0；无有效基准时保持离线。重连不自动恢复在线。
+ * 协议核对失败或超时时重新开始核对并返回 0；须等待核对和新反馈后再次显式复位。
  */
-bool motor_dm_reset(motor_dm_t *motor);
+int motor_dm_reset(motor_dm_t *motor);
 
 #endif /* RMCB_MOTOR_DM_H_ */

@@ -3,7 +3,6 @@
 #include "FreeRTOS.h"
 #include "main.h"
 #include "task.h"
-#include <stdbool.h>
 
 #include "core/panic.h"
 
@@ -29,25 +28,25 @@ typedef struct {
   pwm_timer_t timer; /**< 本模块定时器映射表的索引。 */
   uint32_t channel;  /**< HAL 定时器通道编号。 */
   float duty;        /**< 保存的占空比，范围 0..1。 */
-  bool started;      /**< 通道是否已启动。 */
+  unsigned char started;      /**< 通道是否已启动。 */
 } pwm_channel_t;
 
 static TIM_HandleTypeDef *const timers[PWM_TIMER_COUNT] = {&htim1, &htim3, &htim4, &htim5, &htim8, &htim10};
-static const bool onApb2[PWM_TIMER_COUNT] = {true, false, false, false, true, true};
+static const int onApb2[PWM_TIMER_COUNT] = {1, 0, 0, 0, 1, 1};
 /* 仅 TIM5 为 32 位 ARR，其余定时器 16 位。 */
 static const uint64_t maxPeriod[PWM_TIMER_COUNT] = {65535U, 65535U, 65535U, UINT32_MAX, 65535U, 65535U};
 
 static pwm_channel_t channels[PWM_COUNT] = {
-    {PWM_TIM1, TIM_CHANNEL_1, 0.0f, false},  {PWM_TIM1, TIM_CHANNEL_2, 0.0f, false},
-    {PWM_TIM1, TIM_CHANNEL_3, 0.0f, false},  {PWM_TIM1, TIM_CHANNEL_4, 0.0f, false},
-    {PWM_TIM8, TIM_CHANNEL_1, 0.0f, false},  {PWM_TIM8, TIM_CHANNEL_2, 0.0f, false},
-    {PWM_TIM8, TIM_CHANNEL_3, 0.0f, false},  {PWM_TIM3, TIM_CHANNEL_3, 0.0f, false},
-    {PWM_TIM4, TIM_CHANNEL_3, 0.0f, false},  {PWM_TIM5, TIM_CHANNEL_3, 0.0f, false},
-    {PWM_TIM5, TIM_CHANNEL_2, 0.0f, false},  {PWM_TIM5, TIM_CHANNEL_1, 0.0f, false},
-    {PWM_TIM10, TIM_CHANNEL_1, 0.0f, false},
+    {PWM_TIM1, TIM_CHANNEL_1, 0.0f, 0},  {PWM_TIM1, TIM_CHANNEL_2, 0.0f, 0},
+    {PWM_TIM1, TIM_CHANNEL_3, 0.0f, 0},  {PWM_TIM1, TIM_CHANNEL_4, 0.0f, 0},
+    {PWM_TIM8, TIM_CHANNEL_1, 0.0f, 0},  {PWM_TIM8, TIM_CHANNEL_2, 0.0f, 0},
+    {PWM_TIM8, TIM_CHANNEL_3, 0.0f, 0},  {PWM_TIM3, TIM_CHANNEL_3, 0.0f, 0},
+    {PWM_TIM4, TIM_CHANNEL_3, 0.0f, 0},  {PWM_TIM5, TIM_CHANNEL_3, 0.0f, 0},
+    {PWM_TIM5, TIM_CHANNEL_2, 0.0f, 0},  {PWM_TIM5, TIM_CHANNEL_1, 0.0f, 0},
+    {PWM_TIM10, TIM_CHANNEL_1, 0.0f, 0},
 };
 
-static bool configured[PWM_TIMER_COUNT];
+static int configured[PWM_TIMER_COUNT];
 
 static uint32_t timerClock(pwm_timer_t timer) {
   uint32_t peripheralClock_Hz = onApb2[timer] ? HAL_RCC_GetPCLK2Freq() : HAL_RCC_GetPCLK1Freq();
@@ -98,7 +97,7 @@ static void applyTicks(pwm_timer_t timer, uint32_t prescaler, uint32_t reload) {
   }
   handle->Instance->EGR = TIM_EGR_UG;
   __HAL_TIM_CLEAR_FLAG(handle, TIM_FLAG_UPDATE);
-  configured[timer] = true;
+  configured[timer] = 1;
 }
 
 static int timerIdle(pwm_timer_t timer) {
@@ -110,7 +109,7 @@ static int timerIdle(pwm_timer_t timer) {
 }
 
 void pwm_init(void) {
-  configured[PWM_TIM3] = configured[PWM_TIM4] = configured[PWM_TIM5] = configured[PWM_TIM10] = true;
+  configured[PWM_TIM3] = configured[PWM_TIM4] = configured[PWM_TIM5] = configured[PWM_TIM10] = 1;
   for (unsigned i = 0; i < PWM_COUNT; ++i) {
     __HAL_TIM_SET_COMPARE(timers[channels[i].timer], channels[i].channel, 0);
   }
@@ -122,7 +121,7 @@ int pwm_start(pwm_t channel) {
   vTaskSuspendAll();
   HAL_StatusTypeDef status = HAL_TIM_PWM_Start(timers[channels[channel].timer], channels[channel].channel);
   if (status == HAL_OK) {
-    channels[channel].started = true;
+    channels[channel].started = 1;
   }
   (void)xTaskResumeAll();
   return status == HAL_OK ? 0 : -1;
@@ -134,7 +133,7 @@ int pwm_stop(pwm_t channel) {
   vTaskSuspendAll();
   HAL_StatusTypeDef status = HAL_TIM_PWM_Stop(timers[channels[channel].timer], channels[channel].channel);
   if (status == HAL_OK) {
-    channels[channel].started = false;
+    channels[channel].started = 0;
   }
   (void)xTaskResumeAll();
   return status == HAL_OK ? 0 : -1;

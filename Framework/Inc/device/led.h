@@ -8,7 +8,8 @@
 
 #include <stdint.h>
 
-/** 板载 RGB LED，pwm 初始化后由 RTOS 任务调用，调用方保证串行访问。
+/** 板载 RGB LED，pwm 初始化后由 RTOS 任务调用，完整颜色更新在调度锁内执行。
+ * daemon_run 开始后由守护模块独占日常写入；debug_panic 停机时接管。
  * 本模块独占 RGB PWM 通道；调用方不得同时直接操作这些通道或 TIM5 周期。
  * 不创建任务，不延时，不设统计。 */
 

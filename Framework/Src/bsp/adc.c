@@ -4,7 +4,6 @@
 #include "main.h"
 #include "semphr.h"
 #include "task.h"
-#include <stdbool.h>
 
 #include "core/panic.h"
 
@@ -52,7 +51,7 @@ int adc_read(adc_t channel, uint16_t *code) {
 
   /* 转换成功后才更新输出，并在已启动时停止 ADC。 */
   int result = -1;
-  bool stopFailed = false;
+  int stopFailed = 0;
   if (HAL_ADC_ConfigChannel(entry->handle, &config) == HAL_OK && HAL_ADC_Start(entry->handle) == HAL_OK) {
     if (HAL_ADC_PollForConversion(entry->handle, ADC_CONVERSION_TIMEOUT_MS) == HAL_OK) {
       *code = (uint16_t)HAL_ADC_GetValue(entry->handle);

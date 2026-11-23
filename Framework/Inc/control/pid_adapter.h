@@ -9,13 +9,13 @@
 
 /** 使用本轮标量输入和参考推进现有 PID。
  * @param context 已创建 pid_t。
- * @param cycle 当前周期，dt_s 为正且有限。
+ * @param dt_s 本轮步长，单位 s，为正且有限。
  * @param reference 有限目标，与 input 同单位。
  * @param input 有限测量。
  * @param output 非空结果，输出受 PID 配置限幅。
  * @return 0；非法参数停机。
  */
-int controller_pid_update(void *context, const controller_cycle_t *cycle, float reference, float input, float *output);
+int controller_pid_update(void *context, float dt_s, float reference, float input, float *output);
 /** 清除 PID 历史，积分初值为 0，不访问任何设备。
  * @param context 已创建 pid_t。
  * @return 0。

@@ -60,11 +60,25 @@ extern volatile uart_stats_t uart_stats[UART_COUNT];
  */
 void uart_subscribe(uart_t port, uart_callback_t callback, void *context);
 
+/** 串口的 8 位有效数据格式。 */
+typedef enum {
+  UART_FRAME_8N1,
+  UART_FRAME_8E2,
+} uart_frame_format_t;
+
+/**
+ * 将专用端口配置为只接收，并按 UART 空闲间隔交付固定长度帧。
+ * 正常帧须连续发送且以空闲间隔结束。callback 在 UART Rx 任务中执行，数据仅本次调用有效。
+ * 端口须无其他订阅或发送。帧长为 1..32 字节，调用方负责协议校验。
+ */
+void uart_subscribeFrame(uart_t port, uint32_t baudRate, uart_frame_format_t format, uint16_t frameLength,
+                         uart_callback_t callback, void *context);
+
 /**
  * @brief 发送数据（复制入队，非阻塞）
  * @param[in] port UART 端口
  * @param[in] data 发送数据
- * @param[in] length 长度，1..UART_TX_MAX；DBUS 仅收，禁止提交发送
+ * @param[in] length 长度，1..UART_TX_MAX；DBUS 和专用帧接收端口禁止提交发送
  * @return 0 已复制入队，可立即复用原缓冲。-1 表示发送缓冲或队列无空位。
  * @note 入队不等于已发送；每路 4 队列项，由 BelowNormal Tx 任务串行启动中断发送。
  *       提交和发送完成通知 Tx，最多每 1 ms 重查，调度延迟另计。

@@ -31,7 +31,7 @@ extern volatile flash_stats_t flash_stats[1];
 int flash_read(uint16_t key, void *data, uint8_t size);
 
 /** 追加或更新记录，相同内容不重复写；满时复制各键最新值并切换扇区。
- * 仅初始化阶段保存，先关闭加热及其他不能容忍 Flash 停顿的输出，不得并发操作其他 Flash。
+ * 仅初始化阶段保存，调用方须确保输出可容忍 Flash 停顿期间保持当前状态，不得并发操作其他 Flash。
  * 新扇区最后提交，旧扇区保留到下一次轮换；掉电可能丢失当前写入，不丢失已提交的旧值。
  * 非法参数、静态对象缺失、未初始化或 key 预算耗尽调用 panic。
  * @param[in] key 记录键。

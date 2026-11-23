@@ -15,12 +15,14 @@
 
 #include "bsp/can.h"
 #include "bsp/uart.h"
-#include <stdbool.h>
+#include "core/watchdog.h"
 #include <stddef.h>
 #include <stdint.h>
 
 /** 全局链路预算。 */
 #define COMMUNICATION_LINK_CAPACITY 4U
+/** 监测链路上所有成功交付的接收命令。 */
+#define COMMUNICATION_ANY_RX_COMMAND UINT32_MAX
 /** 每链路接收登记预算。 */
 #define COMMUNICATION_RX_CAPACITY 60U
 /** 每链路周期发送登记预算。 */
@@ -140,6 +142,8 @@ struct communication {
   /** @cond COMMUNICATION_STORAGE */
   const communication_protocol_t *protocol;
   communication_config_t config;
+  watchdog_t *rxWatchdog;
+  uint32_t monitoredRxCommand;
   struct {
     uint16_t command;
     communication_rx_config_t config;
@@ -149,7 +153,7 @@ struct communication {
     uint16_t command;
     communication_tx_config_t config;
     uint32_t lastCycleMs;
-    bool pending;
+    unsigned char pending;
   } tx[COMMUNICATION_TX_CAPACITY];
   size_t txCount, txCursor;
   struct {
@@ -177,7 +181,7 @@ struct communication {
       uint8_t buffer[COMMUNICATION_FRAME_MAX_SIZE];
       size_t buffered;
       uint32_t lastBatchMs;
-      bool hasBatch;
+      unsigned char hasBatch;
       uint8_t sof;
       uint8_t sequence;
     } uart;
@@ -196,6 +200,11 @@ void communication_init(void);
  */
 void communication_create(communication_t *link, const communication_protocol_t *protocol,
                           const communication_config_t *config);
+/** 在 create 后由初始化任务调用一次，监测指定接收命令或 COMMUNICATION_ANY_RX_COMMAND。
+ * timeout_ms 按报文周期设置，范围为 1..INT32_MAX。仅通过登记长度检查的报文按接收时刻续期。
+ * 返回持续有效的只读状态，首次有效接收前为离线。读取消息存储与状态的一致快照须持调度锁。
+ */
+const watchdog_t *communication_monitorRx(communication_t *link, uint32_t command, uint32_t timeout_ms);
 /** 追加并发布完整登记项，返回前可能执行回调，不支持替换或注销。
  * @param link 已 create 的链路。
  * @param config 非 NULL，复制配置；context 和 storage 的生命周期覆盖链路使用期。

@@ -5,9 +5,9 @@
 
 #include "core/panic.h"
 
-static bool isRepresentable(double value) { return fabs(value) <= FLT_MAX; }
+static int isRepresentable(double value) { return fabs(value) <= FLT_MAX; }
 
-static bool validProfile(const planner_t *state) {
+static int validProfile(const planner_t *state) {
   /* 检查各段端点和内部驻点的可表示性。 */
   double x = state->startPosition, v = state->startVelocity;
   double positionScale = fabs(x) + fabs(state->goal.position);
@@ -17,7 +17,7 @@ static bool validProfile(const planner_t *state) {
     if (a != 0.0) {
       double stopTime_s = -v / a;
       if (stopTime_s > 0.0 && stopTime_s < time_s && !isRepresentable(x + 0.5 * v * stopTime_s))
-        return false;
+        return 0;
     }
     double nextVelocity = v + a * time_s;
     double displacement = 0.5 * (v + nextVelocity) * time_s;
@@ -26,11 +26,11 @@ static bool validProfile(const planner_t *state) {
     x += displacement;
     v = nextVelocity;
     if (!isRepresentable(x) || !isRepresentable(v))
-      return false;
+      return 0;
   }
   if (fabs(x - state->goal.position) > 128.0 * DBL_EPSILON * positionScale ||
       fabs(v - state->goal.velocity) > 128.0 * DBL_EPSILON * velocityScale)
-    return false;
+    return 0;
   else
     return state->total > 0.0 ||
            (state->reference.position == state->goal.position && state->reference.velocity == state->goal.velocity);
@@ -57,12 +57,12 @@ void planner_reset(planner_t *state, float position, float velocity) {
 
 /* 两种加速度符号分别求解加速/匀速/减速候选，选择总时间较短者。
  * peak^2 = sign*a*dx + (v0^2 + vf^2)/2，终段加速度与首段相反。 */
-static bool calculateCandidate(double dx, double v0, double vf, double vmax, double a, double sign, double times_s[3],
+static int calculateCandidate(double dx, double v0, double vf, double vmax, double a, double sign, double times_s[3],
                                double *total_s) {
   double square = sign * a * dx + 0.5 * (v0 * v0 + vf * vf);
   double tolerance = 32.0 * DBL_EPSILON * (fabs(a * dx) + v0 * v0 + vf * vf);
   if (square < -tolerance)
-    return false;
+    return 0;
   double peak = sign * sqrt(fmax(0.0, square));
   double cruise_s = 0.0;
   if (fabs(peak) > vmax) {
@@ -77,11 +77,11 @@ static bool calculateCandidate(double dx, double v0, double vf, double vmax, dou
   *total_s = 0.0;
   for (unsigned i = 0; i < 3; ++i) {
     if (times_s[i] < -timeTolerance_s)
-      return false;
+      return 0;
     times_s[i] = fmax(0.0, times_s[i]);
     *total_s += times_s[i];
   }
-  return true;
+  return 1;
 }
 
 void planner_setGoal(planner_t *state, const planner_goal_t *goal) {
@@ -119,13 +119,13 @@ void planner_setGoal(planner_t *state, const planner_goal_t *goal) {
   double bestTimes_s[3] = {0};
   double bestTotal_s = 0.0;
   double bestSign = 1.0;
-  bool found = false;
+  int found = 0;
   for (unsigned i = 0; i < 2; ++i) {
     double times_s[3], total_s;
     double sign = i == 0 ? 1.0 : -1.0;
     if (calculateCandidate((double)goal->position - x, v, vf, vmax, a, sign, times_s, &total_s) &&
         (!found || total_s < bestTotal_s)) {
-      found = true;
+      found = 1;
       bestTotal_s = total_s;
       bestSign = sign;
       for (unsigned j = 0; j < 3; ++j) {
@@ -149,7 +149,7 @@ void planner_setGoal(planner_t *state, const planner_goal_t *goal) {
   result.total += bestTotal_s;
   if (!validProfile(&result))
     panic("planner invalid profile");
-  result.hasGoal = true;
+  result.hasGoal = 1;
   *state = result;
 }
 
@@ -192,4 +192,4 @@ planner_reference_t planner_getReference(const planner_t *state) {
   return state->reference;
 }
 
-bool planner_isReached(const planner_t *state) { return state && state->hasGoal && state->elapsed >= state->total; }
+int planner_isReached(const planner_t *state) { return state && state->hasGoal && state->elapsed >= state->total; }

@@ -4,7 +4,6 @@
 #include "main.h"
 #include "queue.h"
 #include "task.h"
-#include <stdbool.h>
 #include <string.h>
 
 #include "algorithm/ringbuffer.h"
@@ -23,6 +22,8 @@ extern UART_HandleTypeDef huart1, huart3, huart6;
 #define UART_RX_DMA_SIZE 256U
 #define UART_RX_RING_SIZE 512U
 #define UART_RX_BATCH_CAPACITY 32U
+#define UART_RX_FRAME_MAX 32U
+#define UART_RX_FRAME_CAPACITY (UART_RX_RING_SIZE / UART_RX_FRAME_MAX)
 
 /** @cond UART_INTERNAL */
 /** UART 静态发送槽中的数据包。 */
@@ -45,8 +46,13 @@ typedef struct {
   volatile uint32_t rxBatchHead; /**< ISR 发布批次，通信任务消费。 */
   volatile uint32_t rxBatchTail;
   uint8_t rxDma[UART_RX_DMA_SIZE]; /**< 循环 DMA 接收缓冲。 */
+  uint32_t frameBaudRate;
+  uint16_t frameLength;
+  unsigned char frameEvenParity;
+  unsigned char frameConfigured;
+  unsigned char discardFrame;
   uint16_t rxDmaPosition;          /**< 上次搬运后的 DMA 位置。 */
-  volatile bool rxArmed;           /**< DMA 接收是否已启动。 */
+  volatile unsigned char rxArmed;           /**< DMA 接收是否已启动。 */
   volatile uint8_t txActiveSlot;   /**< 在途发送独占的槽索引。 */
   QueueHandle_t txQueue;
   StaticQueue_t txQueue_cb;
@@ -63,7 +69,7 @@ static uart_port_t ports[UART_COUNT] = {
 };
 
 static uart_tx_request_t txSlots[UART_COUNT][UART_TX_SLOT_COUNT];
-static bool txSlotUsed[UART_COUNT][UART_TX_SLOT_COUNT];
+static int txSlotUsed[UART_COUNT][UART_TX_SLOT_COUNT];
 
 volatile uart_stats_t uart_stats[UART_COUNT];
 
@@ -116,8 +122,30 @@ void uart_subscribe(uart_t port, uart_callback_t callback, void *context) {
   taskEXIT_CRITICAL();
 }
 
+void uart_subscribeFrame(uart_t port, uint32_t baudRate, uart_frame_format_t format, uint16_t frameLength,
+                         uart_callback_t callback, void *context) {
+  if ((unsigned)port >= UART_COUNT || !baudRate || (unsigned)format > UART_FRAME_8E2 || !frameLength ||
+      frameLength > UART_RX_FRAME_MAX || !callback)
+    panic("UART invalid frame subscription");
+
+  taskENTER_CRITICAL();
+  uart_port_t *state = &ports[port];
+  if (state->fn || state->txActiveSlot != UART_TX_NO_SLOT || uxQueueMessagesWaiting(state->txQueue))
+    panic("UART frame port already in use");
+
+  state->rxArmed = 0;
+  (void)ringbuffer_clear(&state->rx);
+  state->rxBatchTail = state->rxBatchHead;
+  state->frameBaudRate = baudRate;
+  state->frameEvenParity = format == UART_FRAME_8E2;
+  state->frameLength = frameLength;
+  state->context = context;
+  state->fn = callback;
+  taskEXIT_CRITICAL();
+}
+
 int uart_write(uart_t port, const uint8_t *data, uint16_t length) {
-  if ((unsigned)port >= UART_COUNT || port == UART_DBUS)
+  if ((unsigned)port >= UART_COUNT || port == UART_DBUS || ports[port].frameLength)
     panic("UART fatal error");
   if (!data || !length || length > UART_TX_MAX)
     panic("UART fatal error");
@@ -128,7 +156,7 @@ int uart_write(uart_t port, const uint8_t *data, uint16_t length) {
   taskENTER_CRITICAL();
   for (uint8_t i = 0; i < UART_TX_SLOT_COUNT; ++i) {
     if (!txSlotUsed[port][i]) {
-      txSlotUsed[port][i] = true;
+      txSlotUsed[port][i] = 1;
       slot = i;
       break;
     }
@@ -146,7 +174,7 @@ int uart_write(uart_t port, const uint8_t *data, uint16_t length) {
   }
 
   taskENTER_CRITICAL();
-  txSlotUsed[port][slot] = false;
+  txSlotUsed[port][slot] = 0;
   taskEXIT_CRITICAL();
 
 dropped:
@@ -156,8 +184,47 @@ dropped:
   return -1;
 }
 
+static void configureFrameRx(unsigned index) {
+  uart_port_t *port = &ports[index];
+  UART_HandleTypeDef *handle = port->handle;
+
+  taskENTER_CRITICAL();
+  port->rxArmed = 0;
+  taskEXIT_CRITICAL();
+  if (HAL_UART_AbortReceive(handle) != HAL_OK)
+    panic("UART frame Rx abort failed");
+  if (HAL_DMA_GetState(handle->hdmarx) == HAL_DMA_STATE_BUSY && HAL_DMA_Abort(handle->hdmarx) != HAL_OK)
+    panic("UART frame DMA abort failed");
+
+  handle->hdmarx->Init.Mode = DMA_NORMAL;
+  if (HAL_DMA_Init(handle->hdmarx) != HAL_OK)
+    panic("UART frame DMA configuration failed");
+  handle->Init.BaudRate = port->frameBaudRate;
+  handle->Init.WordLength = port->frameEvenParity ? UART_WORDLENGTH_9B : UART_WORDLENGTH_8B;
+  handle->Init.Parity = port->frameEvenParity ? UART_PARITY_EVEN : UART_PARITY_NONE;
+  handle->Init.StopBits = port->frameEvenParity ? UART_STOPBITS_2 : UART_STOPBITS_1;
+  handle->Init.Mode = UART_MODE_RX;
+  if (HAL_UART_Init(handle) != HAL_OK)
+    panic("UART frame configuration failed");
+  port->frameConfigured = 1;
+}
+
+static void armFrameRx(unsigned index) {
+  uart_port_t *port = &ports[index];
+  /* One extra byte distinguishes an oversized burst from a complete frame. */
+  HAL_StatusTypeDef status =
+      HAL_UARTEx_ReceiveToIdle_DMA(port->handle, port->rxDma, (uint16_t)(port->frameLength + 1U));
+  port->rxArmed = status == HAL_OK;
+  if (port->rxArmed)
+    __HAL_DMA_DISABLE_IT(port->handle->hdmarx, DMA_IT_HT);
+  else
+    uart_stats[index].rx_arm_failures++;
+}
+
 /* DMA 启动可失败，Rx 任务每轮重试并计数。 */
 static void armRx(unsigned index) {
+  if (ports[index].frameLength && !ports[index].frameConfigured)
+    configureFrameRx(index);
   UART_HandleTypeDef *handle = ports[index].handle;
   /* DME 错误会结束 UART 接收，但循环 DMA 仍可能 BUSY/锁定。
    * 仅 Rx 任务负责重挂；同步中止必须在临界区外，允许 HAL 超时节拍推进。
@@ -171,6 +238,11 @@ static void armRx(unsigned index) {
   }
   taskENTER_CRITICAL();
   if (ports[index].rxArmed) {
+    taskEXIT_CRITICAL();
+    return;
+  }
+  if (ports[index].frameLength) {
+    armFrameRx(index);
     taskEXIT_CRITICAL();
     return;
   }
@@ -205,11 +277,26 @@ static void startTx(unsigned index) {
     uart_stats[index].transmitted += txSlots[index][slot].length;
   } else {
     ports[index].txActiveSlot = UART_TX_NO_SLOT;
-    txSlotUsed[index][slot] = false;
+    txSlotUsed[index][slot] = 0;
     uart_stats[index].errors++;
     uart_stats[index].tx_dropped++;
   }
   taskEXIT_CRITICAL();
+}
+
+static void deliverFrames(unsigned index) {
+  uart_port_t *port = &ports[index];
+  uint8_t frame[UART_RX_FRAME_MAX];
+  uint32_t head = port->rxBatchHead;
+  while (port->rxBatchTail != head) {
+    uint32_t tail = port->rxBatchTail;
+    unsigned slot = tail % UART_RX_FRAME_CAPACITY;
+    memcpy(frame, &port->rxStorage[slot * UART_RX_FRAME_MAX], port->frameLength);
+    uint32_t receivedAt_ms = port->rxBatches[slot].receivedAt_ms;
+    port->rxBatchTail = tail + 1U;
+    uart_stats[index].received += port->frameLength;
+    port->fn((uart_t)index, frame, port->frameLength, receivedAt_ms, port->context);
+  }
 }
 
 /* 保留 ISR 批次边界与时间；一个批次可分多次回调，字节流不承诺协议帧边界。 */
@@ -247,7 +334,10 @@ static void receiveTask(void *argument) {
   for (;;) {
     for (unsigned port = 0; port < UART_COUNT; ++port) {
       armRx(port);
-      deliverRx(port);
+      if (ports[port].frameLength)
+        deliverFrames(port);
+      else
+        deliverRx(port);
     }
     vTaskDelay(1);
   }
@@ -263,13 +353,41 @@ static void transmitTask(void *argument) {
   }
 }
 
+static void frameRxEvent(unsigned index, uint16_t size) {
+  uart_port_t *port = &ports[index];
+  HAL_UART_RxEventTypeTypeDef event = HAL_UARTEx_GetRxEventType(port->handle);
+  if (event == HAL_UART_RXEVENT_HT)
+    return;
+
+  port->rxArmed = 0;
+  if (event == HAL_UART_RXEVENT_IDLE && !port->discardFrame && size == port->frameLength) {
+    uint32_t head = port->rxBatchHead;
+    if ((uint32_t)(head - port->rxBatchTail) < UART_RX_FRAME_CAPACITY) {
+      unsigned slot = head % UART_RX_FRAME_CAPACITY;
+      memcpy(&port->rxStorage[slot * UART_RX_FRAME_MAX], port->rxDma, size);
+      port->rxBatches[slot].receivedAt_ms = xTaskGetTickCountFromISR();
+      port->rxBatchHead = head + 1U;
+    } else {
+      uart_stats[index].dropped += size;
+    }
+  } else {
+    uart_stats[index].dropped += size;
+  }
+  /* After a full DMA window, wait for a gap before accepting another frame. */
+  port->discardFrame = event == HAL_UART_RXEVENT_TC;
+  armFrameRx(index);
+}
+
 void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *handle, uint16_t size) {
-  (void)size;
   for (unsigned i = 0; i < UART_COUNT; ++i) {
     if (ports[i].handle != handle)
       continue;
     if (!ports[i].rxArmed)
       return; /* 不交付错误后、重新挂接前的旧 DMA 事件。 */
+    if (ports[i].frameLength) {
+      frameRxEvent(i, size);
+      return;
+    }
     uint16_t pos = (uint16_t)((UART_RX_DMA_SIZE - __HAL_DMA_GET_COUNTER(handle->hdmarx)) % UART_RX_DMA_SIZE);
     uint16_t old = ports[i].rxDmaPosition;
     size_t length = (pos + UART_RX_DMA_SIZE - old) % UART_RX_DMA_SIZE;
@@ -309,7 +427,7 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *handle) {
       continue;
     uint32_t key = taskENTER_CRITICAL_FROM_ISR();
     if (ports[i].txActiveSlot != UART_TX_NO_SLOT) {
-      txSlotUsed[i][ports[i].txActiveSlot] = false;
+      txSlotUsed[i][ports[i].txActiveSlot] = 0;
       ports[i].txActiveSlot = UART_TX_NO_SLOT;
     }
     taskEXIT_CRITICAL_FROM_ISR(key);
@@ -329,7 +447,7 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *handle) {
     ports[i].rxArmed = handle->RxState == HAL_UART_STATE_BUSY_RX;
     if (handle->gState != HAL_UART_STATE_BUSY_TX) {
       if (ports[i].txActiveSlot != UART_TX_NO_SLOT) {
-        txSlotUsed[i][ports[i].txActiveSlot] = false;
+        txSlotUsed[i][ports[i].txActiveSlot] = 0;
         ports[i].txActiveSlot = UART_TX_NO_SLOT;
       }
     }

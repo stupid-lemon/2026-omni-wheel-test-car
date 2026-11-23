@@ -5,13 +5,15 @@
 #include <stddef.h>
 
 #include "core/dwt.h"
-#include "debug/log.h"
+#include "debug/panic.h"
+
+#define CONTROLLER_NO_COMPUTATION UINT64_MAX
 
 static controller_t *instances[CONTROLLER_CAPACITY];
 static unsigned count;
-static bool initialized;
+static int initialized;
 static TaskHandle_t worker;
-static uint32_t sequence;
+static controller_t *executing;
 
 static void requireInit(void) {
   if (!initialized)
@@ -33,36 +35,70 @@ static void requireManager(void) {
     debug_panic("CONTROLLER management in callback");
 }
 
-/* 只清理节点自身数据；设备对象不参与节点生命周期。 */
-static bool stopUpdate(controller_t *controller, controller_status_t *status) {
+static int runHook(controller_hook_f func, void *context) {
+  return !func || func(context) == 0;
+}
+
+static controller_t *pushTarget(const controller_config_t *config) {
+  return config->push.func == controller_pushOutput ? config->push.context : NULL;
+}
+
+static int stopStages(controller_t *controller, controller_status_t *status) {
   vTaskSuspendAll();
-  controller->referenceValid = false;
-  controller->outputValid = false;
+  controller->referenceValid = 0;
+  controller->lastComputed_us = CONTROLLER_NO_COMPUTATION;
   controller->output = 0.0f;
   (void)xTaskResumeAll();
   const controller_config_t *config = &controller->config;
-  bool success = !config->stop || config->stop(config->context) == 0;
+  controller_t *target = pushTarget(config);
+  int success = !target || stopStages(target, status);
+  success &= runHook(config->push.stop, config->push.context);
+  success &= runHook(config->update.stop, config->update.context);
+  success &= runHook(config->pull.stop, config->pull.context);
+  unsigned registered = __atomic_load_n(&count, __ATOMIC_ACQUIRE);
+  for (unsigned i = 0; i < registered; ++i) {
+    controller_t *child = instances[i];
+    if (child != target && child->owner == controller)
+      success &= stopStages(child, status);
+  }
   if (!success && status->error == CONTROLLER_ERROR_NONE) {
     status->error = CONTROLLER_ERROR_STOP;
   }
   return success;
 }
 
-static bool serviceRequest(controller_t *controller) {
+static int resetStages(controller_t *controller) {
+  const controller_config_t *config = &controller->config;
+  controller_t *target = pushTarget(config);
+  int success = 1;
+  unsigned registered = __atomic_load_n(&count, __ATOMIC_ACQUIRE);
+  for (unsigned i = 0; i < registered; ++i) {
+    controller_t *child = instances[i];
+    if (child != target && child->owner == controller)
+      success &= resetStages(child);
+  }
+  success &= runHook(config->pull.reset, config->pull.context);
+  success &= runHook(config->update.reset, config->update.context);
+  success &= runHook(config->push.reset, config->push.context);
+  if (target)
+    success &= resetStages(target);
+  return success;
+}
+
+static int serviceRequest(controller_t *controller) {
   vTaskSuspendAll();
-  controller_action_t action = controller->pending;
   controller_status_t status = controller->status;
+  controller_action_t action = status.pendingAction;
   (void)xTaskResumeAll();
   if (action == CONTROLLER_ACTION_NONE)
-    return false;
+    return 0;
 
-  bool success = true;
+  int success = 1;
   if (action == CONTROLLER_ACTION_START) {
-    controller->first = true;
+    controller->lastComputed_us = CONTROLLER_NO_COMPUTATION;
     status.state = CONTROLLER_RUNNING;
-    controller->outputValid = false;
   } else {
-    success = stopUpdate(controller, &status);
+    success = stopStages(controller, &status);
     if (!success) {
       status.state = CONTROLLER_FAULT;
     } else if (action == CONTROLLER_ACTION_STOP) {
@@ -70,7 +106,7 @@ static bool serviceRequest(controller_t *controller) {
         status.state = CONTROLLER_STOPPED;
       }
     } else {
-      success = !controller->config.reset || controller->config.reset(controller->config.context) == 0;
+      success = resetStages(controller);
       if (success) {
         status.state = CONTROLLER_STOPPED;
         status.error = CONTROLLER_ERROR_NONE;
@@ -79,7 +115,7 @@ static bool serviceRequest(controller_t *controller) {
         if (status.error == CONTROLLER_ERROR_NONE) {
           status.error = CONTROLLER_ERROR_RESET;
         }
-        (void)stopUpdate(controller, &status);
+        (void)stopStages(controller, &status);
       }
     }
   }
@@ -87,53 +123,72 @@ static bool serviceRequest(controller_t *controller) {
   /* 最终状态、诊断、操作结果与槽释放共同发布，执行期间不接受覆盖请求。 */
   status.lastAction = action;
   status.lastActionSucceeded = success;
-  status.requestPending = false;
+  status.pendingAction = CONTROLLER_ACTION_NONE;
   vTaskSuspendAll();
   controller->status = status;
-  controller->pending = CONTROLLER_ACTION_NONE;
   (void)xTaskResumeAll();
-  return true;
+  return 1;
 }
 
-static void process(controller_t *controller, uint32_t currentSequence) {
-  uint64_t start_us = dwt_getUs();
-  float dt_s =
-      controller->first ? CONTROLLER_PERIOD_MS * 0.001f : (float)(start_us - controller->lastComputed_us) * 1e-6f;
-  if (dt_s <= 0.0f) {
-    dt_s = CONTROLLER_PERIOD_MS * 0.001f;
-  }
-  controller->first = false;
-  controller->lastComputed_us = start_us;
-  const controller_cycle_t cycle = {.sequence = currentSequence, .dt_s = dt_s};
+static controller_error_t runStages(controller_t *controller, float dt_s, float reference, int valid) {
   const controller_config_t *config = &controller->config;
   float input = 0.0f;
-  float output = 0.0f;
-  controller_error_t error = CONTROLLER_ERROR_NONE;
-  if (config->pull && config->pull(config->pull_from, &cycle, &input) != 0) {
-    error = CONTROLLER_ERROR_PULL;
-  } else {
-    controller->input = input;
-    output = input;
-    if (config->update) {
-      vTaskSuspendAll();
-      float reference = controller->reference;
-      uint32_t expiresAt_ms = controller->referenceExpiresAt_ms;
-      bool valid = controller->referenceValid;
-      (void)xTaskResumeAll();
-      bool intervalValid = config->maxInterval_s == 0.0f || dt_s <= config->maxInterval_s;
-      if (!valid || (int32_t)(expiresAt_ms - xTaskGetTickCount()) <= 0 || !intervalValid) {
-        error = CONTROLLER_ERROR_UPDATE;
-      } else if (config->update(config->context, &cycle, reference, input, &output) != 0) {
-        error = CONTROLLER_ERROR_UPDATE;
-      }
-    }
-    if (error == CONTROLLER_ERROR_NONE && config->push && config->push(config->push_to, &cycle, output) != 0) {
-      error = CONTROLLER_ERROR_PUSH;
-    }
+  if (config->pull.func && config->pull.func(config->pull.context, dt_s, &input) != 0)
+    return CONTROLLER_ERROR_PULL;
+
+  controller->input = input;
+  float output = input;
+  if (config->update.func) {
+    if (!valid ||
+        config->update.func(config->update.context, dt_s, reference, input, &output) != 0)
+      return CONTROLLER_ERROR_UPDATE;
   }
+  if (config->push.func && config->push.func(config->push.context, dt_s, output) != 0)
+    return CONTROLLER_ERROR_PUSH;
+
+  controller->output = output;
+  return CONTROLLER_ERROR_NONE;
+}
+
+int controller_pullOutput(controller_t *controller, float dt_s, float target, float *output) {
+  require(controller);
+  if (xTaskGetCurrentTaskHandle() != worker || !executing || controller->owner != executing || !output)
+    debug_panic("CONTROLLER invalid passive execution");
+  controller_t *parent = executing;
+  executing = controller;
+  controller_error_t error = runStages(controller, dt_s, target, 1);
+  executing = parent;
+  if (error != CONTROLLER_ERROR_NONE)
+    return -1;
+
+  *output = controller->output;
+  return 0;
+}
+
+int controller_pushOutput(void *context, float dt_s, float reference) {
+  float output;
+  return controller_pullOutput(context, dt_s, reference, &output);
+}
+
+static void process(controller_t *controller) {
+  uint64_t start_us = dwt_getUs();
+  float dt_s = CONTROLLER_PERIOD_MS * 0.001f;
+  if (controller->lastComputed_us != CONTROLLER_NO_COMPUTATION && start_us != controller->lastComputed_us) {
+    dt_s = (float)(start_us - controller->lastComputed_us) * 1e-6f;
+  }
+  float reference = 0.0f;
+  int valid = 1;
+  if (controller->config.update.func) {
+    vTaskSuspendAll();
+    reference = controller->reference;
+    valid = controller->referenceValid;
+    (void)xTaskResumeAll();
+  }
+  executing = controller;
+  controller_error_t error = runStages(controller, dt_s, reference, valid);
+  executing = NULL;
   if (error == CONTROLLER_ERROR_NONE) {
-    controller->output = output;
-    controller->outputValid = true;
+    controller->lastComputed_us = start_us;
   }
   if (error != CONTROLLER_ERROR_NONE) {
     vTaskSuspendAll();
@@ -143,10 +198,10 @@ static void process(controller_t *controller, uint32_t currentSequence) {
     }
     controller_status_t status = controller->status;
     (void)xTaskResumeAll();
-    (void)stopUpdate(controller, &status);
+    (void)stopStages(controller, &status);
     vTaskSuspendAll();
-    /* update 停止钩子执行期间业务仍可提交请求，不覆盖新接受的请求标记。 */
-    status.requestPending = controller->status.requestPending;
+    /* 停止钩子执行期间业务仍可提交请求，保留新接受的请求。 */
+    status.pendingAction = controller->status.pendingAction;
     controller->status = status;
     (void)xTaskResumeAll();
   }
@@ -156,7 +211,6 @@ static void processCycle(void) {
   /* 指针只追加，数量快照固定本轮成员，新登记实例下一轮可见。 */
   unsigned activeCount = __atomic_load_n(&count, __ATOMIC_ACQUIRE);
   uint32_t handled = 0U;
-  uint32_t currentSequence = ++sequence;
   for (unsigned i = 0; i < activeCount; ++i) {
     if (serviceRequest(instances[i])) {
       handled |= UINT32_C(1) << i;
@@ -165,10 +219,11 @@ static void processCycle(void) {
   for (unsigned i = 0; i < activeCount; ++i) {
     controller_t *controller = instances[i];
     vTaskSuspendAll();
-    bool active = controller->status.state == CONTROLLER_RUNNING && !controller->status.requestPending;
+    int active = controller->status.state == CONTROLLER_RUNNING &&
+                 controller->status.pendingAction == CONTROLLER_ACTION_NONE;
     (void)xTaskResumeAll();
     if (active && !(handled & (UINT32_C(1) << i))) {
-      process(controller, currentSequence);
+      process(controller);
     }
   }
 }
@@ -193,7 +248,7 @@ static void thread(void *argument) {
 void controller_init(void) {
   if (initialized)
     debug_panic("CONTROLLER duplicate init");
-  initialized = true;
+  initialized = 1;
   if (xTaskCreate(thread, "controller", 1024U, NULL, 32, &worker) != pdPASS)
     debug_panic("CONTROLLER task creation failed");
 }
@@ -201,16 +256,18 @@ void controller_init(void) {
 void controller_create(controller_t *controller, const controller_config_t *config) {
   requireInit();
   requireManager();
-  if (!controller || !config || !config->name || !config->name[0])
+  if (!controller || !config)
     debug_panic("CONTROLLER invalid config");
-  if (!config->pull && !config->update && !config->push)
+  if (!config->pull.func && !config->update.func && !config->push.func)
     debug_panic("CONTROLLER no processing stage");
-  if ((!config->pull && config->pull_from) || (!config->push && config->push_to))
-    debug_panic("CONTROLLER unused endpoint");
-  if (!config->update && (config->context || config->stop || config->reset))
-    debug_panic("CONTROLLER lifecycle requires update");
-  if (config->maxInterval_s < 0.0f)
-    debug_panic("CONTROLLER invalid interval");
+  if ((!config->pull.func && (config->pull.context || config->pull.stop || config->pull.reset)) ||
+      (!config->update.func &&
+       (config->update.context || config->update.stop || config->update.reset)) ||
+      (!config->push.func && (config->push.context || config->push.stop || config->push.reset)))
+    debug_panic("CONTROLLER stage config requires callback");
+  controller_t *target = pushTarget(config);
+  if (config->push.func == controller_pushOutput)
+    require(target);
   vTaskSuspendAll();
   if (count == CONTROLLER_CAPACITY)
     debug_panic("CONTROLLER capacity exhausted");
@@ -218,18 +275,44 @@ void controller_create(controller_t *controller, const controller_config_t *conf
     if (instances[i] == controller)
       debug_panic("CONTROLLER duplicate object");
   }
-  *controller = (controller_t){.config = *config, .first = true};
+  if (target && (target->owner || target->status.state != CONTROLLER_STOPPED ||
+                 target->status.pendingAction != CONTROLLER_ACTION_NONE))
+    debug_panic("CONTROLLER passive node unavailable");
+  if (target)
+    target->owner = controller;
+  *controller = (controller_t){.config = *config, .lastComputed_us = CONTROLLER_NO_COMPUTATION};
   unsigned index = count;
   instances[index] = controller;
   __atomic_store_n(&count, index + 1U, __ATOMIC_RELEASE);
   (void)xTaskResumeAll();
 }
 
-static int request(controller_t *controller, controller_action_t action) {
+void controller_attach(controller_t *controller, controller_t *passive) {
+  require(controller);
+  require(passive);
+  requireManager();
+
+  vTaskSuspendAll();
+  if (controller == passive || controller->owner || passive->owner ||
+      controller->status.state != CONTROLLER_STOPPED || passive->status.state != CONTROLLER_STOPPED ||
+      controller->status.pendingAction != CONTROLLER_ACTION_NONE ||
+      passive->status.pendingAction != CONTROLLER_ACTION_NONE)
+    debug_panic("CONTROLLER passive node unavailable");
+  passive->owner = controller;
+  (void)xTaskResumeAll();
+}
+
+/* 调用方持有调度锁。 */
+static void storeReference(controller_t *controller, float value) {
+  controller->reference = value;
+  controller->referenceValid = 1;
+}
+
+static int request(controller_t *controller, controller_action_t action, float reference) {
   require(controller);
   requireManager();
   vTaskSuspendAll();
-  bool allowed = !controller->status.requestPending;
+  int allowed = !controller->owner && controller->status.pendingAction == CONTROLLER_ACTION_NONE;
   if (allowed && action == CONTROLLER_ACTION_START) {
     allowed = controller->status.state == CONTROLLER_STOPPED;
   }
@@ -237,53 +320,51 @@ static int request(controller_t *controller, controller_action_t action) {
     allowed = controller->status.state != CONTROLLER_RUNNING;
   }
   if (allowed) {
-    controller->pending = action;
-    controller->status.requestPending = true;
+    if (action == CONTROLLER_ACTION_START && controller->config.update.func) {
+      storeReference(controller, reference);
+    }
+    controller->status.pendingAction = action;
   }
   (void)xTaskResumeAll();
   return allowed ? 0 : -1;
 }
 
-int controller_start(controller_t *controller) { return request(controller, CONTROLLER_ACTION_START); }
+int controller_start(controller_t *controller, float reference) {
+  return request(controller, CONTROLLER_ACTION_START, reference);
+}
 
-int controller_stop(controller_t *controller) { return request(controller, CONTROLLER_ACTION_STOP); }
+int controller_stop(controller_t *controller) {
+  return request(controller, CONTROLLER_ACTION_STOP, 0.0f);
+}
 
-int controller_reset(controller_t *controller) { return request(controller, CONTROLLER_ACTION_RESET); }
+int controller_reset(controller_t *controller) {
+  return request(controller, CONTROLLER_ACTION_RESET, 0.0f);
+}
 
-void controller_setReference(controller_t *controller, float value, uint32_t expiresAt_ms) {
+void controller_setReference(controller_t *controller, float value) {
   require(controller);
   requireManager();
-  if (!controller->config.update)
+  if (!controller->config.update.func)
     debug_panic("CONTROLLER reference requires update");
   vTaskSuspendAll();
-  controller->reference = value;
-  controller->referenceExpiresAt_ms = expiresAt_ms;
-  controller->referenceValid = true;
+  storeReference(controller, value);
   (void)xTaskResumeAll();
 }
 
-void controller_clearReference(controller_t *controller) {
+int controller_readOutput(void *context, float dt_s, float *output) {
+  (void)dt_s;
+  controller_t *controller = context;
   require(controller);
-  requireManager();
-  if (!controller->config.update)
-    debug_panic("CONTROLLER reference requires update");
-  vTaskSuspendAll();
-  controller->referenceValid = false;
-  (void)xTaskResumeAll();
-}
-
-int controller_pullOutput(void *from, const controller_cycle_t *cycle, float *input) {
-  controller_t *controller = from;
-  require(controller);
-  if (!cycle || !input)
+  if (!output)
     debug_panic("CONTROLLER invalid output read");
   if (xTaskGetCurrentTaskHandle() != worker)
     debug_panic("CONTROLLER output read outside control thread");
   vTaskSuspendAll();
-  bool valid =
-      controller->outputValid && controller->status.state == CONTROLLER_RUNNING && !controller->status.requestPending;
+  int valid = controller->lastComputed_us != CONTROLLER_NO_COMPUTATION &&
+              controller->status.state == CONTROLLER_RUNNING &&
+              controller->status.pendingAction == CONTROLLER_ACTION_NONE;
   if (valid) {
-    *input = controller->output;
+    *output = controller->output;
   }
   (void)xTaskResumeAll();
   return valid ? 0 : -1;

@@ -6,12 +6,11 @@
 
 #ifndef RMCB_SMOOTHER_H_
 #define RMCB_SMOOTHER_H_
-#include <stdbool.h>
 /** 一阶低通状态，由调用方持有并串行更新。 */
 typedef struct {
   float value;      /**< 最近一次滤波输出。 */
   float tau;        /**< 时间常数，秒；0 表示直通。 */
-  bool initialized; /**< 是否已有有效输入。 */
+  unsigned char initialized; /**< 是否已有有效输入。 */
 } smoother_t;
 /** 创建滤波器并清除输入历史。
  * @param[out] state 滤波状态，非空。

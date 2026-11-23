@@ -1,31 +1,47 @@
 #include "control/dji_adapter.h"
 
-#include "debug/log.h"
+#include "debug/panic.h"
 #include "motor/dji.h"
 
-int controller_dji_pullPosition(void *from, const controller_cycle_t *cycle, float *input) {
-  if (!from || !cycle || !input)
+int controller_dji_pullPosition_deg(void *context, float dt_s, float *output) {
+  (void)dt_s;
+  if (!context || !output)
     debug_panic("CONTROLLER_DJI invalid pull argument");
-  motor_dji_measure_t measure;
-  if (!motor_dji_getMeasure(from, &measure))
-    return -1;
-  *input = measure.position;
-  return 0;
+  return motor_dji_getPosition_deg(context, output) ? 0 : -1;
 }
 
-int controller_dji_pullVelocity(void *from, const controller_cycle_t *cycle, float *input) {
-  if (!from || !cycle || !input)
+int controller_dji_pullPosition_rad(void *context, float dt_s, float *output) {
+  (void)dt_s;
+  if (!context || !output)
     debug_panic("CONTROLLER_DJI invalid pull argument");
-  motor_dji_measure_t measure;
-  if (!motor_dji_getMeasure(from, &measure))
-    return -1;
-  *input = measure.velocity;
-  return 0;
+  return motor_dji_getPosition_rad(context, output) ? 0 : -1;
 }
 
-int controller_dji_pushCurrent(void *to, const controller_cycle_t *cycle, float output) {
-  if (!to || !cycle)
+int controller_dji_pullVelocity_deg_s(void *context, float dt_s, float *output) {
+  (void)dt_s;
+  if (!context || !output)
+    debug_panic("CONTROLLER_DJI invalid pull argument");
+  return motor_dji_getVelocity_deg_s(context, output) ? 0 : -1;
+}
+
+int controller_dji_pullVelocity_rad_s(void *context, float dt_s, float *output) {
+  (void)dt_s;
+  if (!context || !output)
+    debug_panic("CONTROLLER_DJI invalid pull argument");
+  return motor_dji_getVelocity_rad_s(context, output) ? 0 : -1;
+}
+
+int controller_dji_pullVelocity_rpm(void *context, float dt_s, float *output) {
+  (void)dt_s;
+  if (!context || !output)
+    debug_panic("CONTROLLER_DJI invalid pull argument");
+  return motor_dji_getVelocity_rpm(context, output) ? 0 : -1;
+}
+
+int controller_dji_pushCurrent(void *context, float dt_s, float current_A) {
+  (void)dt_s;
+  if (!context)
     debug_panic("CONTROLLER_DJI invalid push argument");
-  motor_dji_setCurrent(to, output);
+  motor_dji_setCurrent(context, current_A);
   return 0;
 }

@@ -2,12 +2,12 @@
 
 #include "FreeRTOS.h"
 #include "task.h"
-#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
 #include "core/panic.h"
 #include "bsp/gpio.h"
+#include "algorithm/encode.h"
 #include "bsp/i2c.h"
 
 /* iSentek IST8310：单次测量模式。 */
@@ -26,7 +26,7 @@ static const register_value_t config[] = {
     {0x41, 0x09}, /* AVGCNTL: 2x averaging, same as reference */
     {0x42, 0xC0}, /* PDCNTL: set/reset pulse duration */
 };
-static bool initialized;
+static int initialized;
 
 static void delayMs(uint32_t delay_ms) { vTaskDelay(delay_ms + 1U); }
 
@@ -41,10 +41,10 @@ static int writeRegister(uint8_t reg, uint8_t value) {
 /* 任务上下文串行初始化，含约 100 ms 复位等待；失败停机。
  * 单次测量、DRDY 高有效；无并发读取时可重新初始化，不注册回调或执行校准。 */
 void ist8310_init(void) {
-  initialized = false;
-  gpio_write(GPIO_IST8310_RSTN, false);
+  initialized = 0;
+  gpio_write(GPIO_IST8310_RSTN, 0);
   delayMs(50);
-  gpio_write(GPIO_IST8310_RSTN, true);
+  gpio_write(GPIO_IST8310_RSTN, 1);
   delayMs(50);
 
   uint8_t value;
@@ -60,12 +60,7 @@ void ist8310_init(void) {
   /* 硬件复位后应处于待机；不把自清除的单次触发位当作静态配置回读。 */
   if (readRegisters(0x0A, &value, 1) != 0 || (value & 0x0FU) != 0)
     panic("IST8310 not idle");
-  initialized = true;
-}
-
-static int32_t decodeSigned16(const uint8_t *data) {
-  uint32_t value = (uint32_t)data[0] | ((uint32_t)data[1] << 8);
-  return value >= 0x8000U ? (int32_t)value - 65536 : (int32_t)value;
+  initialized = 1;
 }
 
 int ist8310_read(ist8310_sample_t *sample) {
@@ -87,7 +82,7 @@ int ist8310_read(ist8310_sample_t *sample) {
         return -1;
       ist8310_sample_t result;
       for (unsigned axis = 0; axis < 3; ++axis) {
-        result.mag[axis] = (float)decodeSigned16(&data[axis * 2U]) * 0.3f;
+        result.mag[axis] = (float)encode_readI16Le(&data[axis * 2U]) * 0.3f;
       }
       *sample = result;
       return 0;

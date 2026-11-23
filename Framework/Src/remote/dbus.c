@@ -1,27 +1,20 @@
 #include "remote/dbus.h"
 
+#include "debug/panic.h"
+
 #include "FreeRTOS.h"
 #include "task.h"
+
+#include "keyboard_decode.h"
+
 #include <stddef.h>
 #include <string.h>
 
-#define DBUS_FRAME_LENGTH 18U
+#include "algorithm/encode.h"
+
 #define DBUS_CHANNEL_MASK 0x07FFU
-#define DBUS_KEY_PRESSED(keys, bit) (((keys) & (1U << (bit))) != 0U)
 
-volatile remote_dbus_t remote_dbus;
-
-static unsigned consecutive;
-
-static void reset(void) { consecutive = 0; }
-
-static uint16_t little16(const uint8_t *data) { return (uint16_t)(data[0] | ((uint16_t)data[1] << 8)); }
-
-static int16_t signed16(const uint8_t *data) {
-  uint16_t raw = little16(data);
-  int32_t value = raw >= 0x8000U ? (int32_t)raw - 65536 : (int32_t)raw;
-  return (int16_t)value;
-}
+#define DBUS_TIMEOUT_MS 100U
 
 static float normalize(uint16_t value) {
   if (value <= REMOTE_DBUS_CHANNEL_MIN)
@@ -32,95 +25,88 @@ static float normalize(uint16_t value) {
     return ((int32_t)value - REMOTE_DBUS_CHANNEL_CENTER) / REMOTE_DBUS_CHANNEL_HALF_RANGE;
 }
 
-static bool decodeDbus(const uint8_t *data, remote_dbus_t *out) {
-  remote_dbus_t result;
-  uint16_t channel[4] = {
-      ((uint16_t)data[0] | ((uint16_t)data[1] << 8)) & DBUS_CHANNEL_MASK,
-      (((uint16_t)data[1] >> 3) | ((uint16_t)data[2] << 5)) & DBUS_CHANNEL_MASK,
-      (((uint16_t)data[2] >> 6) | ((uint16_t)data[3] << 2) | ((uint16_t)data[4] << 10)) & DBUS_CHANNEL_MASK,
-      (((uint16_t)data[4] >> 1) | ((uint16_t)data[5] << 7)) & DBUS_CHANNEL_MASK,
-  };
-  uint8_t switches[REMOTE_DBUS_SWITCH_COUNT] = {
-      [REMOTE_DBUS_SWITCH_L] = (data[5] >> 6) & 0x03U,
-      [REMOTE_DBUS_SWITCH_R] = (data[5] >> 4) & 0x03U,
-  };
-  uint16_t wheel = little16(&data[16]);
-  for (unsigned i = 0; i < 4; ++i) {
-    if (channel[i] < REMOTE_DBUS_CHANNEL_MIN || channel[i] > REMOTE_DBUS_CHANNEL_MAX)
-      return false;
-    result.channel[i] = normalize(channel[i]);
-  }
-  if (!switches[0])
-    return false;
-  if (!switches[1])
-    return false;
-  if (data[12] > 1U)
-    return false;
-  if (data[13] > 1U)
-    return false;
-  if (wheel > DBUS_CHANNEL_MASK)
-    return false;
-  for (unsigned i = 0; i < REMOTE_DBUS_SWITCH_COUNT; ++i) {
-    if (switches[i] == 1U) {
-      result.switchPosition[i] = REMOTE_DBUS_SWITCH_UP;
-    } else if (switches[i] == 2U) {
-      result.switchPosition[i] = REMOTE_DBUS_SWITCH_DOWN;
-    } else {
-      result.switchPosition[i] = REMOTE_DBUS_SWITCH_MIDDLE;
-    }
-  }
-  result.mouseX = signed16(&data[6]);
-  result.mouseY = signed16(&data[8]);
-  result.mouseZ = signed16(&data[10]);
-  result.mouseLeft = data[12] != 0;
-  result.mouseRight = data[13] != 0;
-  uint16_t keys = little16(&data[14]);
-  result.keyboard = (remote_dbus_keys_t){
-      .w = DBUS_KEY_PRESSED(keys, 0),
-      .s = DBUS_KEY_PRESSED(keys, 1),
-      .a = DBUS_KEY_PRESSED(keys, 2),
-      .d = DBUS_KEY_PRESSED(keys, 3),
-      .shift = DBUS_KEY_PRESSED(keys, 4),
-      .ctrl = DBUS_KEY_PRESSED(keys, 5),
-      .q = DBUS_KEY_PRESSED(keys, 6),
-      .e = DBUS_KEY_PRESSED(keys, 7),
-      .r = DBUS_KEY_PRESSED(keys, 8),
-      .f = DBUS_KEY_PRESSED(keys, 9),
-      .g = DBUS_KEY_PRESSED(keys, 10),
-      .z = DBUS_KEY_PRESSED(keys, 11),
-      .x = DBUS_KEY_PRESSED(keys, 12),
-      .c = DBUS_KEY_PRESSED(keys, 13),
-      .v = DBUS_KEY_PRESSED(keys, 14),
-      .b = DBUS_KEY_PRESSED(keys, 15),
-  };
-  result.wheel = wheel ? normalize(wheel) : 0.0f;
-  *out = result;
-  return true;
+static remote_triswitch_t decodeSwitch(uint8_t value) {
+  if (value == 1U)
+    return REMOTE_TRISWITCH_UP;
+  if (value == 2U)
+    return REMOTE_TRISWITCH_DOWN;
+  return REMOTE_TRISWITCH_MIDDLE;
 }
 
-static void receive(remote_buffer_t *buffer, uint8_t byte) {
-  buffer->data[buffer->length++] = byte;
-  if (buffer->length < DBUS_FRAME_LENGTH)
-    return;
-  remote_dbus_t decoded;
-  if (decodeDbus(buffer->data, &decoded)) {
-    buffer->length = 0;
-    if (consecutive < 2U) {
-      ++consecutive;
-    }
-    if (consecutive >= 2U) {
-      vTaskSuspendAll();
-      remote_dbus = decoded;
-      remote_markReceived(REMOTE_STATUS_ONLINE);
-      (void)xTaskResumeAll();
-    }
-  } else {
-    memmove(buffer->data, buffer->data + 1, DBUS_FRAME_LENGTH - 1U);
-    buffer->length = DBUS_FRAME_LENGTH - 1U;
-    consecutive = 0;
-  }
+static void unpackChannels(const uint8_t *data, uint16_t channel[4]) {
+  channel[0] = encode_readU16Le(data) & DBUS_CHANNEL_MASK;
+  channel[1] = (((uint16_t)data[1] >> 3) | ((uint16_t)data[2] << 5)) & DBUS_CHANNEL_MASK;
+  channel[2] = (((uint16_t)data[2] >> 6) | ((uint16_t)data[3] << 2) | ((uint16_t)data[4] << 10)) & DBUS_CHANNEL_MASK;
+  channel[3] = (((uint16_t)data[4] >> 1) | ((uint16_t)data[5] << 7)) & DBUS_CHANNEL_MASK;
 }
-const remote_protocol_t remote_dbus_protocol = {
-    .reset = reset,
-    .receive = receive,
-};
+
+static int isFrameValid(const uint8_t *data) {
+  uint16_t channel[4];
+  unpackChannels(data, channel);
+  uint8_t triswitchL = (data[5] >> 6) & 0x03U;
+  uint8_t triswitchR = (data[5] >> 4) & 0x03U;
+  uint16_t wheel = encode_readU16Le(&data[16]);
+  for (unsigned i = 0; i < 4; ++i) {
+    if (channel[i] < REMOTE_DBUS_CHANNEL_MIN || channel[i] > REMOTE_DBUS_CHANNEL_MAX)
+      return 0;
+  }
+  if (!triswitchL || !triswitchR)
+    return 0;
+  if (data[12] > 1U)
+    return 0;
+  if (data[13] > 1U)
+    return 0;
+  if (wheel > DBUS_CHANNEL_MASK)
+    return 0;
+  return 1;
+}
+
+static void decodeDbus(remote_dbus_t *receiver) {
+  const uint8_t *data = receiver->frame;
+  uint16_t channel[4];
+  unpackChannels(data, channel);
+  uint8_t triswitchL = (data[5] >> 6) & 0x03U;
+  uint8_t triswitchR = (data[5] >> 4) & 0x03U;
+  uint16_t wheel = encode_readU16Le(&data[16]);
+  for (unsigned i = 0; i < 4; ++i) {
+    receiver->channel[i] = normalize(channel[i]);
+  }
+  receiver->triswitchL = decodeSwitch(triswitchL);
+  receiver->triswitchR = decodeSwitch(triswitchR);
+  receiver->mouseX = encode_readI16Le(&data[6]);
+  receiver->mouseY = encode_readI16Le(&data[8]);
+  receiver->mouseZ = encode_readI16Le(&data[10]);
+  receiver->mouseLeft = data[12] != 0;
+  receiver->mouseRight = data[13] != 0;
+  receiver->keyboard = decodeKeyboard(encode_readU16Le(&data[14]));
+  receiver->wheel = wheel ? normalize(wheel) : 0.0f;
+}
+
+static void onRx(uart_t port, const uint8_t *data, uint16_t length, uint32_t receivedAt_ms, void *context) {
+  (void)port;
+  (void)length;
+  if (!isFrameValid(data))
+    return;
+  remote_dbus_t *receiver = context;
+
+  vTaskSuspendAll();
+  memcpy(receiver->frame, data, sizeof(receiver->frame));
+  watchdog_feed(receiver->online, receivedAt_ms);
+  (void)xTaskResumeAll();
+}
+
+void remote_dbus_create(remote_dbus_t *receiver, uart_t port) {
+  if (!receiver || receiver->online || (unsigned)port >= UART_COUNT)
+    debug_panic("DBUS invalid create");
+  receiver->online = watchdog_register(DBUS_TIMEOUT_MS);
+  uart_subscribeFrame(port, 100000U, UART_FRAME_8E2, REMOTE_DBUS_FRAME_LENGTH, onRx, receiver);
+}
+
+void remote_dbus_update(remote_dbus_t *receiver) {
+  if (!receiver || !receiver->online)
+    debug_panic("DBUS invalid update");
+  vTaskSuspendAll();
+  if (receiver->online->status)
+    decodeDbus(receiver);
+  (void)xTaskResumeAll();
+}

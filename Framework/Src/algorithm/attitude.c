@@ -50,16 +50,15 @@ quaternion_t attitude_step(attitude_t *state, const float gyro[3], const float a
     }
   }
 
-  /* 将修正后的角速度积分到当前姿态。 */
-  quaternion_t delta = quaternion_identity();
-  float speed_rad_s = hypotf(hypotf(omega_rad_s[0], omega_rad_s[1]), omega_rad_s[2]);
-  if (speed_rad_s > 0.0f) {
-    float halfAngle_rad = speed_rad_s * (dt_s * 0.5f);
-    float sine = sinf(halfAngle_rad);
-    delta = (quaternion_t){cosf(halfAngle_rad), (omega_rad_s[0] / speed_rad_s) * sine,
-                           (omega_rad_s[1] / speed_rad_s) * sine, (omega_rad_s[2] / speed_rad_s) * sine};
-  }
-  quaternion_t next = quaternion_multiply(&q, &delta);
+  /* 对 q_dot = 0.5 * q * omega 做一阶积分。 */
+  float halfDt_s = 0.5f * dt_s;
+  const quaternion_t scaledOmega = {
+      .x = omega_rad_s[0] * halfDt_s,
+      .y = omega_rad_s[1] * halfDt_s,
+      .z = omega_rad_s[2] * halfDt_s,
+  };
+  quaternion_t delta = quaternion_multiply(&q, &scaledOmega);
+  quaternion_t next = {q.w + delta.w, q.x + delta.x, q.y + delta.y, q.z + delta.z};
   state->orientation = quaternion_normalize(&next);
   return state->orientation;
 }

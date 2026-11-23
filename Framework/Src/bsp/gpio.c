@@ -13,13 +13,13 @@
 typedef struct {
   GPIO_TypeDef *port; /**< GPIO 端口。 */
   uint16_t pin;       /**< HAL GPIO 引脚掩码。 */
-  bool output;        /**< 是否允许作为输出写入。 */
+  unsigned char output;        /**< 是否允许作为输出写入。 */
 } pin_desc_t;
 
 static const pin_desc_t pins[GPIO_COUNT] = {
-    {IST8310_RSTN_GPIO_Port, IST8310_RSTN_Pin, true},  {KEY_GPIO_Port, KEY_Pin, false},
-    {ACCEL_INT_GPIO_Port, ACCEL_INT_Pin, false},       {GYRO_INT_GPIO_Port, GYRO_INT_Pin, false},
-    {IST8310_DRDY_GPIO_Port, IST8310_DRDY_Pin, false},
+    {IST8310_RSTN_GPIO_Port, IST8310_RSTN_Pin, 1},  {KEY_GPIO_Port, KEY_Pin, 0},
+    {ACCEL_INT_GPIO_Port, ACCEL_INT_Pin, 0},       {GYRO_INT_GPIO_Port, GYRO_INT_Pin, 0},
+    {IST8310_DRDY_GPIO_Port, IST8310_DRDY_Pin, 0},
 };
 
 static struct {
@@ -29,13 +29,13 @@ static struct {
 
 void gpio_init(void) { HAL_GPIO_WritePin(IST8310_RSTN_GPIO_Port, IST8310_RSTN_Pin, GPIO_PIN_SET); }
 
-bool gpio_read(gpio_t pin) {
+int gpio_read(gpio_t pin) {
   if ((unsigned)pin >= GPIO_COUNT)
     panic("GPIO fatal error");
   return HAL_GPIO_ReadPin(pins[pin].port, pins[pin].pin) == GPIO_PIN_SET;
 }
 
-void gpio_write(gpio_t pin, bool high) {
+void gpio_write(gpio_t pin, int high) {
   if ((unsigned)pin >= GPIO_COUNT || !pins[pin].output)
     panic("GPIO fatal error");
   HAL_GPIO_WritePin(pins[pin].port, pins[pin].pin, high ? GPIO_PIN_SET : GPIO_PIN_RESET);

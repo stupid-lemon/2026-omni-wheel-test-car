@@ -1,17 +1,18 @@
 #include "motor/dm.h"
 
 #include "FreeRTOS.h"
-#include "runtime.h"
 #include "task.h"
 #include <math.h>
 #include <string.h>
 
-#include "debug/log.h"
+#include "algorithm/encode.h"
+#include "debug/panic.h"
 
 #define MOTOR_DM_RAD_TO_DEG 57.295779513082320877f
 #define MOTOR_DM_DEG_TO_RAD 0.01745329251994329577f
 #define MOTOR_DM_KP_MAX (500.0f * MOTOR_DM_DEG_TO_RAD)
 #define MOTOR_DM_KD_MAX (5.0f * MOTOR_DM_DEG_TO_RAD)
+#define MOTOR_DM_CAPACITY (8U * CAN_COUNT)
 #define REQUEST_INTERVAL_MS 20U
 #define PROTOCOL_TIMEOUT_MS 500U
 
@@ -34,24 +35,28 @@ static const request_t requests[] = {
     [REQUEST_CLEAR] = {MOTOR_DM_CLEAR_PENDING, MOTOR_DM_CLEAR_WAIT, 0xfbU},
 };
 
+static motor_dm_t *motors[MOTOR_DM_CAPACITY];
+static size_t motorCount;
+static int started;
+
 /* 调度锁内仅有界计算、快照复制及非阻塞 CAN 提交；调用约束见公共头。 */
 static uint16_t commandId(const motor_dm_t *motor) {
   return (uint16_t)(motor->config.deviceId + 0x100U * (unsigned)motor->config.mode);
 }
 
-static bool feedbackUsable(const motor_dm_t *motor) {
+static int feedbackUsable(const motor_dm_t *motor) {
   uint32_t loss = can_stats[motor->config.bus].rx_lost;
   uint32_t lossAt_ms = can_stats[motor->config.bus].rx_lost_at_ms;
   uint32_t now_ms = xTaskGetTickCount();
   if (motor->protocolState != MOTOR_DM_PROTOCOL_VERIFIED)
-    return false;
-  if (!motor->hasFeedback)
-    return false;
+    return 0;
+  if (!motor->feedbackWatchdog->status)
+    return 0;
   if ((uint32_t)(now_ms - motor->measure.receivedAtMs) >= MOTOR_DM_FEEDBACK_TIMEOUT_MS)
-    return false;
+    return 0;
   if (loss && (uint32_t)(now_ms - lossAt_ms) < MOTOR_DM_FEEDBACK_TIMEOUT_MS &&
       (int32_t)(motor->measure.receivedAtMs - lossAt_ms) <= 0)
-    return false;
+    return 0;
   else
     return loss == can_stats[motor->config.bus].rx_lost;
 }
@@ -64,13 +69,13 @@ static const request_t *requestForPhase(motor_dm_phase_t phase) {
   return NULL;
 }
 
-static bool enabling(motor_dm_phase_t phase) { return requestForPhase(phase) == &requests[REQUEST_ENABLE]; }
-static bool clearing(motor_dm_phase_t phase) { return requestForPhase(phase) == &requests[REQUEST_CLEAR]; }
+static int enabling(motor_dm_phase_t phase) { return requestForPhase(phase) == &requests[REQUEST_ENABLE]; }
+static int clearing(motor_dm_phase_t phase) { return requestForPhase(phase) == &requests[REQUEST_CLEAR]; }
 
 static void beginRequest(motor_dm_t *motor, motor_dm_phase_t request, uint32_t now_ms) {
   motor->command = (motor_dm_command_t){0};
   if (request != MOTOR_DM_ENABLE_PENDING) {
-    motor->enableResetPending = false;
+    motor->enableResetPending = 0;
   }
   if (requestForPhase(request) == requestForPhase(motor->phase))
     return;
@@ -80,16 +85,16 @@ static void beginRequest(motor_dm_t *motor, motor_dm_phase_t request, uint32_t n
 }
 
 static void invalidate(motor_dm_t *motor) {
-  motor->online = false;
+  motor->online = 0;
   beginRequest(motor, MOTOR_DM_DISABLE_PENDING, xTaskGetTickCount());
 }
 
 static void restartVerification(motor_dm_t *motor) {
   motor->protocolState = MOTOR_DM_PROTOCOL_UNCHECKED;
   motor->protocolIndex = 0;
-  motor->protocolWaiting = false;
-  motor->hasFeedback = false;
-  motor->online = false;
+  motor->protocolWaiting = 0;
+  watchdog_expire(motor->feedbackWatchdog);
+  motor->online = 0;
 }
 
 static void verifyProtocol(motor_dm_t *motor) {
@@ -111,8 +116,7 @@ static void verifyProtocol(motor_dm_t *motor) {
   if (motor->protocolWaiting && (uint32_t)(now_ms - motor->protocolLastEnqueuedAtMs) < REQUEST_INTERVAL_MS)
     return;
   can_frame_t frame = {.id = 0x7ffU, .length = 4U};
-  frame.data[0] = (uint8_t)motor->config.deviceId;
-  frame.data[1] = (uint8_t)(motor->config.deviceId >> 8);
+  encode_writeU16Le(frame.data, motor->config.deviceId);
   frame.data[2] = 0x33U;
   frame.data[3] = protocolRegisters[motor->protocolIndex];
   if (can_send(motor->config.bus, &frame) == 0) {
@@ -120,15 +124,14 @@ static void verifyProtocol(motor_dm_t *motor) {
       motor->protocolFirstEnqueuedAtMs = now_ms;
     }
     motor->protocolLastEnqueuedAtMs = now_ms;
-    motor->protocolWaiting = true;
+    motor->protocolWaiting = 1;
   }
 }
 
-static bool protocolValueMatches(const motor_dm_t *motor, unsigned index, uint32_t bits) {
+static int protocolValueMatches(const motor_dm_t *motor, unsigned index, const uint8_t *data) {
   if (index == 0U)
-    return bits == (uint32_t)motor->config.mode + 1U;
-  float value;
-  memcpy(&value, &bits, sizeof(value));
+    return encode_readU32Le(data) == (uint32_t)motor->config.mode + 1U;
+  float value = encode_readF32Le(data);
   if (index == 1U || index == 2U) {
     value *= MOTOR_DM_RAD_TO_DEG;
   }
@@ -143,51 +146,47 @@ static bool protocolValueMatches(const motor_dm_t *motor, unsigned index, uint32
   return value == expected;
 }
 
-static bool receiveProtocol(motor_dm_t *motor, const can_frame_t *frame, uint32_t receivedAt_ms) {
+static int receiveProtocol(motor_dm_t *motor, const can_frame_t *frame, uint32_t receivedAt_ms) {
   if (frame->length != 8U)
-    return false;
+    return 0;
   if (frame->data[0] != motor->config.deviceId)
-    return false;
+    return 0;
   if (frame->data[1] != 0U)
-    return false;
+    return 0;
   if (frame->data[2] != 0x33U)
-    return false;
+    return 0;
   unsigned index = 0;
   while (index < sizeof(protocolRegisters) && frame->data[3] != protocolRegisters[index]) {
     ++index;
   }
   if (index == sizeof(protocolRegisters))
-    return false;
-  uint32_t bits = 0;
-  for (unsigned i = 0; i < 4U; ++i) {
-    bits |= (uint32_t)frame->data[4U + i] << (8U * i);
-  }
+    return 0;
   /* 参数回复与停用反馈共用 ID，没有独立帧类型。核对阶段只确认当前请求；
    * 核对完成后只忽略寄存器和值都匹配的重复回复，不能仅凭编码器字节 00 33 丢弃反馈。 */
-  bool matches = protocolValueMatches(motor, index, bits);
+  int matches = protocolValueMatches(motor, index, frame->data + 4);
   if (motor->protocolState == MOTOR_DM_PROTOCOL_VERIFIED)
     return matches;
   if (motor->protocolState != MOTOR_DM_PROTOCOL_CHECKING)
-    return true;
+    return 1;
   if (!motor->protocolWaiting)
-    return true;
+    return 1;
   if (index != motor->protocolIndex)
-    return true;
+    return 1;
   if ((int32_t)(receivedAt_ms - motor->protocolFirstEnqueuedAtMs) <= 0)
-    return true;
+    return 1;
   if ((uint32_t)(xTaskGetTickCount() - motor->protocolStartedAtMs) >= PROTOCOL_TIMEOUT_MS)
-    return true;
+    return 1;
   if (!matches) {
     motor->protocolState = MOTOR_DM_PROTOCOL_MISMATCH;
     invalidate(motor);
   } else {
-    motor->protocolWaiting = false;
+    motor->protocolWaiting = 0;
     if (++motor->protocolIndex == sizeof(protocolRegisters)) {
       motor->protocolState = MOTOR_DM_PROTOCOL_VERIFIED;
-      motor->hasFeedback = false;
+      watchdog_expire(motor->feedbackWatchdog);
     }
   }
-  return true;
+  return 1;
 }
 
 static void track(motor_dm_t *motor, uint16_t positionRaw, float position_deg, uint32_t receivedAt_ms) {
@@ -205,7 +204,7 @@ static void track(motor_dm_t *motor, uint16_t positionRaw, float position_deg, u
   motor->lastPositionRaw = positionRaw;
   motor->measure.position = position_deg;
   motor->measure.receivedAtMs = receivedAt_ms;
-  motor->hasFeedback = true;
+  watchdog_feed(motor->feedbackWatchdog, receivedAt_ms);
 }
 
 static void require(motor_dm_t *motor) {
@@ -235,8 +234,8 @@ static void refresh(motor_dm_t *motor) {
       (uint32_t)(now_ms - motor->requestedAtMs) >= MOTOR_DM_REQUEST_TIMEOUT_MS) {
     beginRequest(motor, MOTOR_DM_DISABLE_PENDING, now_ms);
   }
-  bool fresh = feedbackUsable(motor);
-  bool active = motor->phase == MOTOR_DM_READY || motor->phase == MOTOR_DM_ACTIVE;
+  int fresh = feedbackUsable(motor);
+  int active = motor->phase == MOTOR_DM_READY || motor->phase == MOTOR_DM_ACTIVE;
   if (!fresh && (motor->online || active)) {
     invalidate(motor);
     restartVerification(motor);
@@ -256,11 +255,11 @@ static void receive(can_t bus, const can_frame_t *frame, uint32_t receivedAt_ms,
   (void)bus;
   motor_dm_t *motor = context;
   const motor_dm_config_t *c = &motor->config;
-  bool valid = frame->length == 8U && (frame->data[0] & 0x0fU) == c->deviceId;
+  int valid = frame->length == 8U && (frame->data[0] & 0x0fU) == c->deviceId;
   unsigned p = 0U;
   float position_deg = 0.0f, velocity_deg_s = 0.0f, torque_N_m = 0.0f;
   if (valid) {
-    p = ((unsigned)frame->data[1] << 8) | frame->data[2];
+    p = encode_readU16Be(frame->data + 1);
     unsigned v = ((unsigned)frame->data[3] << 4) | (frame->data[4] >> 4);
     unsigned t = ((unsigned)(frame->data[4] & 0x0fU) << 8) | frame->data[5];
     position_deg = c->direction * (decode(p, c->protocolPositionMax, 16U) - c->zeroPosition);
@@ -275,7 +274,7 @@ static void receive(can_t bus, const can_frame_t *frame, uint32_t receivedAt_ms,
     return;
   }
   if (!valid) {
-    motor->hasFeedback = false;
+    watchdog_expire(motor->feedbackWatchdog);
     invalidate(motor);
     (void)xTaskResumeAll();
     return;
@@ -298,7 +297,7 @@ static void receive(can_t bus, const can_frame_t *frame, uint32_t receivedAt_ms,
   motor->measure.motorTemperature = frame->data[7];
   motor->measure.deviceStatus = (uint8_t)state;
   /* 只有已入队请求才接受确认，且反馈必须晚于首次入队。 */
-  bool afterRequest = (int32_t)(receivedAt_ms - motor->firstEnqueuedAtMs) > 0;
+  int afterRequest = (int32_t)(receivedAt_ms - motor->firstEnqueuedAtMs) > 0;
   if (afterRequest && motor->phase == MOTOR_DM_ENABLE_WAIT && state == 1U) {
     motor->phase = MOTOR_DM_READY;
   } else if (afterRequest && state == 0U &&
@@ -311,14 +310,6 @@ static void receive(can_t bus, const can_frame_t *frame, uint32_t receivedAt_ms,
     (void)motor_dm_reset(motor);
   }
   (void)xTaskResumeAll();
-}
-
-static void writeFloat(uint8_t *bytes, float value) {
-  uint32_t raw;
-  memcpy(&raw, &value, sizeof(raw));
-  for (unsigned i = 0; i < 4U; ++i) {
-    bytes[i] = (uint8_t)(raw >> (8U * i));
-  }
 }
 
 static void makeCommand(const motor_dm_t *motor, can_frame_t *frame) {
@@ -334,8 +325,7 @@ static void makeCommand(const motor_dm_t *motor, can_frame_t *frame) {
     unsigned t = encode(sign * cmd->torqueFeedforward, -c->protocolTorqueMax, c->protocolTorqueMax, 12U);
     unsigned kp = encode(cmd->kp, 0.0f, MOTOR_DM_KP_MAX, 12U);
     unsigned kd = encode(cmd->kd, 0.0f, MOTOR_DM_KD_MAX, 12U);
-    frame->data[0] = (uint8_t)(p >> 8);
-    frame->data[1] = (uint8_t)p;
+    encode_writeU16Be(frame->data, (uint16_t)p);
     frame->data[2] = (uint8_t)(v >> 4);
     frame->data[3] = (uint8_t)((v << 4) | (kp >> 8));
     frame->data[4] = (uint8_t)kp;
@@ -343,16 +333,15 @@ static void makeCommand(const motor_dm_t *motor, can_frame_t *frame) {
     frame->data[6] = (uint8_t)((kd << 4) | (t >> 8));
     frame->data[7] = (uint8_t)t;
   } else if (c->mode == MOTOR_DM_MODE_POSITION_VELOCITY) {
-    writeFloat(frame->data, (sign * motor->command.position + c->zeroPosition) * MOTOR_DM_DEG_TO_RAD);
-    writeFloat(frame->data + 4, motor->command.velocityLimit * MOTOR_DM_DEG_TO_RAD);
+    encode_writeF32Le(frame->data, (sign * motor->command.position + c->zeroPosition) * MOTOR_DM_DEG_TO_RAD);
+    encode_writeF32Le(frame->data + 4, motor->command.velocityLimit * MOTOR_DM_DEG_TO_RAD);
   } else {
     frame->length = 4U;
-    writeFloat(frame->data, sign * motor->command.velocity * MOTOR_DM_DEG_TO_RAD);
+    encode_writeF32Le(frame->data, sign * motor->command.velocity * MOTOR_DM_DEG_TO_RAD);
   }
 }
 
-static void process(void *context) {
-  motor_dm_t *motor = context;
+static void process(motor_dm_t *motor) {
   refresh(motor);
   verifyProtocol(motor);
   uint32_t now_ms = xTaskGetTickCount();
@@ -361,7 +350,7 @@ static void process(void *context) {
   if (request == &requests[REQUEST_ENABLE] && motor->protocolState != MOTOR_DM_PROTOCOL_VERIFIED)
     return;
   if (request) {
-    bool waiting = phase == request->waiting;
+    int waiting = phase == request->waiting;
     if (waiting && (uint32_t)(now_ms - motor->lastEnqueuedAtMs) < REQUEST_INTERVAL_MS)
       return;
     can_frame_t frame = {.id = commandId(motor), .length = 8U};
@@ -395,6 +384,39 @@ static void process(void *context) {
   (void)can_sendLatest(motor->config.bus, &frame, expiresAt_ms);
 }
 
+static void dmTask(void *argument) {
+  (void)argument;
+  uint32_t next_ms = xTaskGetTickCount();
+  for (;;) {
+    for (size_t i = 0;; ++i) {
+      vTaskSuspendAll();
+      if (i == motorCount) {
+        (void)xTaskResumeAll();
+        break;
+      }
+      process(motors[i]);
+      (void)xTaskResumeAll();
+    }
+    next_ms++;
+    uint32_t now_ms = xTaskGetTickCount();
+    if ((int32_t)(now_ms - next_ms) >= 0) {
+      next_ms = now_ms + 1U;
+    }
+    TickType_t waitFrom_ms = xTaskGetTickCount();
+    if ((int32_t)(next_ms - waitFrom_ms) > 0) {
+      vTaskDelayUntil(&waitFrom_ms, next_ms - waitFrom_ms);
+    }
+  }
+}
+
+void motor_dm_init(void) {
+  if (started)
+    debug_panic("DM already initialized");
+  started = 1;
+  if (xTaskCreate(dmTask, "dmMotor", 512U, NULL, 32, NULL) != pdPASS)
+    debug_panic("DM task creation failed");
+}
+
 static void validateConfig(const motor_dm_config_t *config) {
   if ((unsigned)config->bus >= CAN_COUNT)
     debug_panic("Motor bus invalid");
@@ -426,13 +448,13 @@ static void validateConfig(const motor_dm_config_t *config) {
   }
 }
 
-static bool ready(motor_dm_t *motor) {
+static int ready(motor_dm_t *motor) {
   refresh(motor);
   return (motor->phase == MOTOR_DM_READY || motor->phase == MOTOR_DM_ACTIVE) && motor->online &&
          motor->measure.deviceStatus == 1U;
 }
 
-static bool positionAllowed(motor_dm_t *motor, float position_deg) {
+static int positionAllowed(motor_dm_t *motor, float position_deg) {
   return position_deg >= motor->config.positionMin && position_deg <= motor->config.positionMax;
 }
 
@@ -448,7 +470,7 @@ static int validateMit(motor_dm_t *motor, const motor_dm_command_t *command) {
     return -1;
   /* MIT 极值编码可能与 FF..FB/FC/FD/FE 管理命令重合，禁止把运动目标编码成特殊命令。 */
   float sign = motor->config.direction;
-  bool reservedCommand =
+  int reservedCommand =
       encode(sign * command->position + c->zeroPosition, -c->protocolPositionMax, c->protocolPositionMax, 16U) ==
           65535U &&
       encode(sign * command->velocity, -c->protocolVelocityMax, c->protocolVelocityMax, 12U) == 4095U &&
@@ -477,31 +499,34 @@ static int validateVelocity(motor_dm_t *motor, const motor_dm_command_t *command
 }
 
 void motor_dm_create(motor_dm_t *motor, const motor_dm_config_t *config) {
-  motorRuntime_requireRegistration();
+  if (!started)
+    debug_panic("DM service not initialized");
   if (!motor || !config)
     debug_panic("DM create invalid");
   validateConfig(config);
   vTaskSuspendAll();
   if (motor->phase != MOTOR_DM_UNREGISTERED)
     debug_panic("DM create invalid");
+  if (motorCount == MOTOR_DM_CAPACITY)
+    debug_panic("DM motor budget");
   motor->config = *config;
-  motor->hasFeedback = false;
-  motor->initialResetPending = true;
+  motor->feedbackWatchdog = watchdog_register(MOTOR_DM_FEEDBACK_TIMEOUT_MS);
+  motor->initialResetPending = 1;
   motor->phase = MOTOR_DM_IDLE;
   can_claimEndpoint(config->bus, config->feedbackId, commandId(motor), 0xffU, motor);
   can_reserveLatest(config->bus, commandId(motor));
   can_subscribe(config->bus, config->feedbackId, 0x7ffU, receive, motor);
-  motorRuntime_register(process, motor);
+  motors[motorCount++] = motor;
   (void)xTaskResumeAll();
 }
 
-bool motor_dm_getMeasure(motor_dm_t *motor, motor_dm_measure_t *out) {
+int motor_dm_getMeasure(motor_dm_t *motor, motor_dm_measure_t *out) {
   vTaskSuspendAll();
   require(motor);
   if (!out)
     debug_panic("DM read null");
   refresh(motor);
-  bool result = motor->online;
+  int result = motor->online;
   if (result) {
     *out = motor->measure;
   }
@@ -585,12 +610,12 @@ void motor_dm_stop(motor_dm_t *motor) {
   (void)xTaskResumeAll();
 }
 
-bool motor_dm_reset(motor_dm_t *motor) {
+int motor_dm_reset(motor_dm_t *motor) {
   vTaskSuspendAll();
   require(motor);
   refresh(motor);
-  motor->online = false;
-  bool result = false;
+  motor->online = 0;
+  int result = 0;
   if (motor->protocolState == MOTOR_DM_PROTOCOL_MISMATCH || motor->protocolState == MOTOR_DM_PROTOCOL_TIMEOUT) {
     restartVerification(motor);
   }
@@ -602,10 +627,10 @@ bool motor_dm_reset(motor_dm_t *motor) {
     if ((motor->phase == MOTOR_DM_IDLE || motor->phase == MOTOR_DM_READY) && feedbackUsable(motor) &&
         motor->measure.deviceStatus <= 1U) {
       motor->measure.accumulatedPosition = 0.0;
-      motor->online = true;
-      motor->initialResetPending = false;
-      motor->enableResetPending = false;
-      result = true;
+      motor->online = 1;
+      motor->initialResetPending = 0;
+      motor->enableResetPending = 0;
+      result = 1;
     }
   }
   (void)xTaskResumeAll();

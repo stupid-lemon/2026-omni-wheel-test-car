@@ -3,8 +3,9 @@
 #include "communication_internal.h"
 #include <string.h>
 
+#include "algorithm/encode.h"
 #include "algorithm/crc.h"
-#include "debug/log.h"
+#include "debug/panic.h"
 
 #define CAN_RX_BUDGET 8U
 
@@ -69,13 +70,11 @@ _Static_assert(COMMUNICATION_FRAME_MAX_SIZE <= UART_TX_MAX, "communication UART 
 /* 只由 communicationTx 使用，所有 UART 链路共用。 */
 static uint8_t txFrame[COMMUNICATION_FRAME_MAX_SIZE];
 
-static uint16_t read16(const uint8_t *data) { return (uint16_t)(data[0] | ((uint16_t)data[1] << 8)); }
-
-static bool updateTransport(communication_t *link, uart_t port) {
+static int updateTransport(communication_t *link, uart_t port) {
   uint32_t dropped = uart_stats[port].dropped;
   uint32_t errors = uart_stats[port].errors;
   uint32_t failures = uart_stats[port].rx_arm_failures;
-  bool changed = dropped != link->input.uart.dropped || errors != link->input.uart.errors ||
+  int changed = dropped != link->input.uart.dropped || errors != link->input.uart.errors ||
                  failures != link->input.uart.armFailures;
   link->input.uart.dropped = dropped;
   link->input.uart.errors = errors;
@@ -135,7 +134,7 @@ void communication_uartCreate(communication_t *link, uint8_t sof) {
 
 static void reset(communication_t *link) {
   link->input.uart.buffered = 0;
-  link->input.uart.hasBatch = false;
+  link->input.uart.hasBatch = 0;
   countStat(&link->stats.rxResets);
 }
 
@@ -153,7 +152,7 @@ static void parse(communication_t *link, uint32_t receivedAt_ms) {
     }
     if (link->input.uart.buffered < 3U)
       return;
-    size_t length = read16(buffer + 1);
+    size_t length = encode_readU16Le(buffer + 1);
     if (length > COMMUNICATION_PAYLOAD_MAX_SIZE) {
       countStat(&link->stats.rxLengthErrors);
       discard(link, 1U);
@@ -169,7 +168,7 @@ static void parse(communication_t *link, uint32_t receivedAt_ms) {
     size_t total = length + 9U;
     if (link->input.uart.buffered < total)
       return;
-    if (crc_crc16(buffer, total - 2U, CRC16_INIT) != read16(buffer + total - 2U)) {
+    if (crc_crc16(buffer, total - 2U, CRC16_INIT) != encode_readU16Le(buffer + total - 2U)) {
       countStat(&link->stats.rxCrcErrors);
       discard(link, 1U);
       continue;
@@ -177,7 +176,7 @@ static void parse(communication_t *link, uint32_t receivedAt_ms) {
     /* UART 传输任务可在 CRC 计算期间标记断流；不发布已知跨断点的候选帧。 */
     if (link->input.uart.parseGeneration != loadIndex(&link->input.uart.generation))
       return;
-    communication_message_t message = {read16(buffer + 5), buffer + 7, length, receivedAt_ms};
+    communication_message_t message = {encode_readU16Le(buffer + 5), buffer + 7, length, receivedAt_ms};
     communication_deliver(link, &message);
     discard(link, total);
   }
@@ -210,7 +209,7 @@ void communication_uartReceive(communication_t *link) {
           (uint32_t)(receivedAt_ms - link->input.uart.lastBatchMs) >= link->config.uart.gapMs) {
         reset(link);
       }
-      link->input.uart.hasBatch = true;
+      link->input.uart.hasBatch = 1;
       link->input.uart.lastBatchMs = receivedAt_ms;
     }
     while (tail != end && bytes < UART_RX_BUDGET) {
@@ -232,19 +231,16 @@ void communication_uartReceive(communication_t *link) {
 
 int communication_uartSend(communication_t *link, uint16_t command, const void *data, size_t length) {
   txFrame[0] = link->input.uart.sof;
-  txFrame[1] = (uint8_t)length;
-  txFrame[2] = (uint8_t)(length >> 8);
+  encode_writeU16Le(txFrame + 1, (uint16_t)length);
   txFrame[3] = link->input.uart.sequence;
   txFrame[4] = crc_crc8(txFrame, 4U, CRC8_INIT);
-  txFrame[5] = (uint8_t)command;
-  txFrame[6] = (uint8_t)(command >> 8);
+  encode_writeU16Le(txFrame + 5, command);
   if (length) {
     memcpy(txFrame + 7, data, length);
   }
   size_t total = length + 9U;
   uint16_t crc = crc_crc16(txFrame, total - 2U, CRC16_INIT);
-  txFrame[total - 2U] = (uint8_t)crc;
-  txFrame[total - 1U] = (uint8_t)(crc >> 8);
+  encode_writeU16Le(txFrame + total - 2U, crc);
   int result = uart_write(link->config.uart.port, txFrame, (uint16_t)total);
   if (result == 0) {
     ++link->input.uart.sequence;

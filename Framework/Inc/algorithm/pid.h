@@ -8,7 +8,6 @@
 #ifndef RMCB_PID_H_
 #define RMCB_PID_H_
 
-#include <stdbool.h>
 
 /** PID 配置。增益须为有限值，可为负数。时间单位为秒。 */
 typedef struct {
@@ -18,23 +17,23 @@ typedef struct {
   float outputMin; /**< 输出下限，有限且小于 outputMax。 */
   float outputMax; /**< 输出上限，有限且大于 outputMin。 */
   struct {
-    bool enabled;  /**< 是否限制 I 项输出贡献。 */
+    unsigned char enabled;  /**< 是否限制 I 项输出贡献。 */
     float min;     /**< I 项输出下限，启用时有效。 */
     float max;     /**< I 项输出上限，启用时有效且不小于 min。 */
   } integralLimit; /**< 积分限幅。 */
   struct {
-    bool enabled;       /**< 是否在误差绝对值达到 threshold 时暂停积分。 */
+    unsigned char enabled;       /**< 是否在误差绝对值达到 threshold 时暂停积分。 */
     float threshold;    /**< 分离阈值，与目标同单位；启用时有限且非负，0 表示始终暂停积分。 */
   } integralSeparation; /**< 积分分离。 */
   struct {
-    bool enabled;            /**< true 对测量值求负差分，false 对误差求差分。 */
+    unsigned char enabled;            /**< 1 对测量值求负差分，0 对误差求差分。 */
   } derivativeOnMeasurement; /**< 测量微分。 */
   struct {
-    bool enabled;     /**< 是否启用微分低通滤波。 */
+    unsigned char enabled;     /**< 是否启用微分低通滤波。 */
     float tau;        /**< 一阶低通时间常数，秒；启用时有限且非负，0 表示直通。 */
   } derivativeFilter; /**< 微分滤波。 */
   struct {
-    bool enabled;    /**< 是否启用输出死区。 */
+    unsigned char enabled;    /**< 是否启用输出死区。 */
     float threshold; /**< 误差死区，与目标同单位；启用时有限且非负，输出范围须包含 0。 */
   } deadband;        /**< 输出死区。 */
 } pid_config_t;
@@ -46,7 +45,7 @@ typedef struct {
   float previousError;       /**< 上次更新的目标值减测量值。 */
   float previousMeasurement; /**< 上次更新的测量值。 */
   float derivative;          /**< 滤波后的变化率，不包含 kd；关闭滤波时保存原始变化率 */
-  bool hasPrevious;          /**< 是否已有用于微分的历史样本。 */
+  unsigned char hasPrevious;          /**< 是否已有用于微分的历史样本。 */
 } pid_t;
 
 /** 复制配置并清除历史；积分从 0 开始，启用限幅时钳位到积分范围，未启用时忽略积分上下限。

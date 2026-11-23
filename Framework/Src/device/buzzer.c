@@ -3,7 +3,7 @@
 #include "core/panic.h"
 #include "bsp/pwm.h"
 
-bool buzzer_stop(void) {
+int buzzer_stop(void) {
   pwm_setDuty(PWM_BUZZER, 0.0f);
   return pwm_stop(PWM_BUZZER) == 0;
 }

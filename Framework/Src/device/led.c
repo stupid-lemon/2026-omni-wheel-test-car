@@ -1,35 +1,34 @@
 #include "device/led.h"
 
-#include <stdbool.h>
+#include "FreeRTOS.h"
+#include "task.h"
 
 #include "bsp/pwm.h"
 #include "core/panic.h"
 
-static bool started;
+static int started;
 
-static bool stop(void) {
-  started = false;
+static int stop(void) {
+  started = 0;
   pwm_setDuty(PWM_LED_R, 0.0f);
   pwm_setDuty(PWM_LED_G, 0.0f);
   pwm_setDuty(PWM_LED_B, 0.0f);
-  bool success = true;
+  int success = 1;
   if (pwm_stop(PWM_LED_R) != 0) {
-    success = false;
+    success = 0;
   }
   if (pwm_stop(PWM_LED_G) != 0) {
-    success = false;
+    success = 0;
   }
   if (pwm_stop(PWM_LED_B) != 0) {
-    success = false;
+    success = 0;
   }
   return success;
 }
 
-void led_setColor(uint8_t red, uint8_t green, uint8_t blue, float brightness) {
-  if (brightness < 0.0f || brightness > 1.0f)
-    panic("LED brightness invalid");
+static void applyColor(uint8_t red, uint8_t green, uint8_t blue, float brightness) {
   if (brightness == 0.0f || (red == 0U && green == 0U && blue == 0U)) {
-    led_off();
+    (void)stop();
     return;
   }
   if (!started && !stop())
@@ -49,12 +48,22 @@ void led_setColor(uint8_t red, uint8_t green, uint8_t blue, float brightness) {
     status = pwm_start(PWM_LED_B);
   }
   if (status != 0) {
-    led_off();
+    (void)stop();
     return;
   }
-  started = true;
+  started = 1;
+}
+
+void led_setColor(uint8_t red, uint8_t green, uint8_t blue, float brightness) {
+  if (brightness < 0.0f || brightness > 1.0f)
+    panic("LED brightness invalid");
+  vTaskSuspendAll();
+  applyColor(red, green, blue, brightness);
+  (void)xTaskResumeAll();
 }
 
 void led_off(void) {
+  vTaskSuspendAll();
   (void)stop();
+  (void)xTaskResumeAll();
 }

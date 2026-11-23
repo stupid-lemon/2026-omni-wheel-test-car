@@ -4,7 +4,6 @@
 #include "main.h"
 #include "queue.h"
 #include "task.h"
-#include <stdbool.h>
 
 #include "core/panic.h"
 
@@ -16,9 +15,9 @@ extern CAN_HandleTypeDef hcan1, hcan2;
 #define CAN_SUBSCRIPTION_COUNT 8U
 #define CAN_RETRY_INTERVAL_MS 100U
 #define CAN_RECOVERY_TIMEOUT_MS 100U
-#define CAN_RX_BATCH 8U
+#define CAN_RX_BATCH 32U
 #define CAN_CLIENT_BANK 8U
-#define CAN_RX_QUEUE_DEPTH 32U
+#define CAN_RX_QUEUE_DEPTH 64U
 #define CAN_TX_QUEUE_DEPTH 16U
 
 /** CAN 接收订阅与回调上下文。 */
@@ -40,7 +39,7 @@ typedef struct {
 typedef struct {
   can_frame_t frame;
   uint32_t expiresAt_ms;
-  bool pending;
+  unsigned char pending;
 } latest_t;
 
 typedef struct {
@@ -55,9 +54,9 @@ typedef struct {
   uint8_t bankBase;                                     /**< 本总线过滤器组起始索引。 */
   subscription_t subscriptions[CAN_SUBSCRIPTION_COUNT]; /**< 有界接收订阅表。 */
   uint8_t count;                                        /**< 已使用的订阅项数。 */
-  bool running;                                         /**< 总线是否已成功启动。 */
-  bool startAttempted;                                  /**< 是否已尝试启动。 */
-  bool filtersDirty;                                    /**< 过滤器配置是否需要重新应用。 */
+  unsigned char running;                                         /**< 总线是否已成功启动。 */
+  unsigned char startAttempted;                                  /**< 是否已尝试启动。 */
+  unsigned char filtersDirty;                                    /**< 过滤器配置是否需要重新应用。 */
   uint32_t lastStart_ms;                                /**< 最近启动尝试的毫秒时刻。 */
   QueueHandle_t txQueue;
   StaticQueue_t txQueue_cb;
@@ -108,7 +107,7 @@ void can_init(void) {
  * 32 位寄存器 = STID[10:0] << 21 | EXID[17:0] << 3 | IDE << 2 | RTR << 1。
  * 帧类型由 id 唯一决定，故 IDE 恒被锁定；RTR 恒为 1，只收数据帧。 */
 static void packFilter(const subscription_t *sub, CAN_FilterTypeDef *filter) {
-  const bool extended = (sub->id & CAN_EFF_FLAG) != 0U;
+  const int extended = (sub->id & CAN_EFF_FLAG) != 0U;
   const uint32_t id = sub->id & (extended ? CAN_EFF_MASK : CAN_SFF_MASK);
   const uint32_t mask = sub->mask & (extended ? CAN_EFF_MASK : CAN_SFF_MASK);
 
@@ -170,7 +169,7 @@ static HAL_StatusTypeDef startBus(can_bus_t *bus) {
 void can_subscribe(can_t bus, uint32_t id, uint32_t mask, can_callback_t callback, void *context) {
   if ((unsigned)bus >= CAN_COUNT || !callback)
     panic("CAN fatal error");
-  const bool extended = (id & CAN_EFF_FLAG) != 0U;
+  const int extended = (id & CAN_EFF_FLAG) != 0U;
   const uint32_t id_limit = extended ? CAN_EFF_FLAG | CAN_EFF_MASK : CAN_SFF_MASK;
   /* id 决定帧类型，mask 仅包含该类型 ID 值域内的数值位。 */
   const uint32_t mask_limit = extended ? CAN_EFF_MASK : CAN_SFF_MASK;
@@ -187,7 +186,7 @@ void can_subscribe(can_t bus, uint32_t id, uint32_t mask, can_callback_t callbac
   state->subscriptions[state->count].fn = callback;
   state->subscriptions[state->count].context = context;
   state->count++;
-  state->filtersDirty = true;
+  state->filtersDirty = 1;
   (void)xTaskResumeAll();
   xTaskNotifyGive(txWorker);
 }
@@ -219,7 +218,7 @@ void can_claimEndpoint(can_t bus, uint16_t feedbackId, uint16_t commandId, uint1
       panic("CAN endpoint Rx conflict");
     if (((other->feedbackId ^ commandId) & commandMask) == 0U)
       panic("CAN endpoint Rx conflict");
-    bool commandOverlap = ((commandId ^ other->commandId) & commandMask & other->commandMask) == 0U;
+    int commandOverlap = ((commandId ^ other->commandId) & commandMask & other->commandMask) == 0U;
     if (commandOverlap) {
       if (owner != other->owner || commandId != other->commandId || commandMask != other->commandMask)
         panic("CAN endpoint Tx conflict");
@@ -252,7 +251,7 @@ int can_sendLatest(can_t bus, const can_frame_t *frame, uint32_t expiresAt_ms) {
   if (slot->pending) {
     can_stats[bus].tx_dropped++;
   }
-  slot->pending = false;
+  slot->pending = 0;
   if (!buses[bus].running || (int32_t)(expiresAt_ms - xTaskGetTickCount()) <= 0) {
     can_stats[bus].tx_dropped++;
     taskEXIT_CRITICAL();
@@ -260,7 +259,7 @@ int can_sendLatest(can_t bus, const can_frame_t *frame, uint32_t expiresAt_ms) {
   }
   slot->frame = *frame;
   slot->expiresAt_ms = expiresAt_ms;
-  slot->pending = true;
+  slot->pending = 1;
   taskEXIT_CRITICAL();
   xTaskNotifyGive(txWorker);
   return 0;
@@ -276,21 +275,21 @@ void can_cancelLatest(can_t bus, uint32_t id) {
   if (slot->pending) {
     can_stats[bus].tx_dropped++;
   }
-  slot->pending = false;
+  slot->pending = 0;
   taskEXIT_CRITICAL();
 }
 
 int can_send(can_t bus, const can_frame_t *frame) {
   if ((unsigned)bus >= CAN_COUNT || !frame || frame->length > 8U)
     panic("CAN fatal error");
-  const bool extended = (frame->id & CAN_EFF_FLAG) != 0U;
+  const int extended = (frame->id & CAN_EFF_FLAG) != 0U;
   if (frame->id > (extended ? CAN_EFF_FLAG | CAN_EFF_MASK : CAN_SFF_MASK))
     panic("CAN fatal error");
 
   taskENTER_CRITICAL();
   if (findLatest(bus, frame->id))
     panic("CAN ID owned by latest slot");
-  bool running = buses[bus].running;
+  int running = buses[bus].running;
   taskEXIT_CRITICAL();
   if (!running) {
     taskENTER_CRITICAL();
@@ -347,13 +346,13 @@ static void processLatest(can_bus_t *bus) {
     }
     unsigned index = (unsigned)(bus - buses);
     if ((int32_t)(slot->expiresAt_ms - xTaskGetTickCount()) <= 0) {
-      slot->pending = false;
+      slot->pending = 0;
       can_stats[index].tx_dropped++;
       taskEXIT_CRITICAL();
       continue;
     }
     const can_frame_t *frame = &slot->frame;
-    bool extended = (frame->id & CAN_EFF_FLAG) != 0U;
+    int extended = (frame->id & CAN_EFF_FLAG) != 0U;
     CAN_TxHeaderTypeDef header = {0};
     header.IDE = extended ? CAN_ID_EXT : CAN_ID_STD;
     header.RTR = CAN_RTR_DATA;
@@ -365,7 +364,7 @@ static void processLatest(can_bus_t *bus) {
     }
     uint32_t mailbox;
     HAL_StatusTypeDef status = HAL_CAN_AddTxMessage(bus->handle, &header, (uint8_t *)frame->data, &mailbox);
-    slot->pending = false;
+    slot->pending = 0;
     if (status == HAL_OK) {
       can_stats[index].transmitted++;
     } else {
@@ -384,7 +383,7 @@ static void processTx(can_bus_t *bus) {
     if (xQueueReceive(queue, &frame, 0) != pdPASS)
       return;
 
-    const bool extended = (frame.id & CAN_EFF_FLAG) != 0U;
+    const int extended = (frame.id & CAN_EFF_FLAG) != 0U;
     CAN_TxHeaderTypeDef header = {0};
     header.IDE = extended ? CAN_ID_EXT : CAN_ID_STD;
     header.RTR = CAN_RTR_DATA;
@@ -414,10 +413,10 @@ static void processBus(unsigned index, uint32_t now_ms) {
   can_bus_t *bus = &buses[index];
   /* 快照控制状态，再在锁外执行可能等待的 HAL 操作。 */
   taskENTER_CRITICAL();
-  bool running = bus->running;
-  bool attempted = bus->startAttempted;
+  int running = bus->running;
+  int attempted = bus->startAttempted;
   uint32_t lastAttempt_ms = bus->lastStart_ms;
-  bool dirty = bus->filtersDirty;
+  int dirty = bus->filtersDirty;
   uint8_t count = bus->count;
   taskEXIT_CRITICAL();
 
@@ -427,11 +426,11 @@ static void processBus(unsigned index, uint32_t now_ms) {
       if (!(bus->handle->Instance->ESR & CAN_ESR_BOFF)) {
         taskENTER_CRITICAL();
         bus->handle->ErrorCode &= ~HAL_CAN_ERROR_BOF;
-        bus->running = true;
+        bus->running = 1;
         taskEXIT_CRITICAL();
       } else if ((uint32_t)(now_ms - lastAttempt_ms) >= CAN_RECOVERY_TIMEOUT_MS) {
         taskENTER_CRITICAL();
-        bus->startAttempted = true;
+        bus->startAttempted = 1;
         bus->lastStart_ms = now_ms;
         taskEXIT_CRITICAL();
         if (HAL_CAN_Stop(bus->handle) != HAL_OK) {
@@ -451,7 +450,7 @@ static void processBus(unsigned index, uint32_t now_ms) {
     bus->lastStart_ms = now_ms;
     /* 同步期间若有并发订阅变更（count 增长并置 dirty），保留 dirty 由后续轮次重同步。 */
     if (status == HAL_OK && bus->count == count) {
-      bus->filtersDirty = false;
+      bus->filtersDirty = 0;
     }
     if (status != HAL_OK) {
       can_stats[index].errors++;
@@ -463,16 +462,16 @@ static void processBus(unsigned index, uint32_t now_ms) {
   /* 使用当前硬件状态；ErrorCode 的历史 BOF 位不能表示恢复是否完成。 */
   if (bus->handle->Instance->ESR & CAN_ESR_BOFF) {
     taskENTER_CRITICAL();
-    bus->running = false;
+    bus->running = 0;
     for (unsigned i = 0; i < bus->latestCount; ++i) {
       if (bus->latest[i].pending) {
         can_stats[index].tx_dropped++;
       }
-      bus->latest[i].pending = false;
+      bus->latest[i].pending = 0;
     }
-    bus->startAttempted = true;
+    bus->startAttempted = 1;
     bus->lastStart_ms = now_ms;
-    bus->filtersDirty = true;
+    bus->filtersDirty = 1;
     can_stats[index].errors++;
     taskEXIT_CRITICAL();
     /* 先拒绝新提交。Stop 超时也保持离线，下一次重试从 ERROR 重新初始化。 */
@@ -492,7 +491,7 @@ static void processBus(unsigned index, uint32_t now_ms) {
     }
     /* syncFilters 按订阅表快照重写期间新订阅可能到达：count 变化即保留 dirty，下轮重跑。 */
     if (result == HAL_OK && bus->count == count) {
-      bus->filtersDirty = false;
+      bus->filtersDirty = 0;
     }
     taskEXIT_CRITICAL();
     return;
@@ -505,7 +504,7 @@ static void receiveTask(void *argument) {
   (void)argument;
   for (;;) {
     processRx();
-    /* 每批最多 8 帧；持续满载时也给控制和发送留下运行窗口。 */
+    /* 双总线共享批次预算；处理后让出 CPU，避免持续满载饿死控制和发送。 */
     vTaskDelay(1);
   }
 }

@@ -4,25 +4,25 @@
 
 #include "core/panic.h"
 
-static bool isValidConfig(const pid_config_t *config) {
+static int isValidConfig(const pid_config_t *config) {
   if (!config)
-    return false;
+    return 0;
   if (!(config->outputMin < config->outputMax))
-    return false;
+    return 0;
   if (config->derivativeFilter.enabled && !(config->derivativeFilter.tau >= 0.0f))
-    return false;
+    return 0;
   if (config->deadband.enabled) {
     if (!(config->deadband.threshold >= 0.0f))
-      return false;
+      return 0;
     if (!(config->outputMin <= 0.0f && config->outputMax >= 0.0f))
-      return false;
+      return 0;
   }
   if (config->integralSeparation.enabled && !(config->integralSeparation.threshold >= 0.0f))
-    return false;
+    return 0;
   if (config->integralLimit.enabled && !(config->integralLimit.min <= config->integralLimit.max))
-    return false;
+    return 0;
   else
-    return true;
+    return 1;
 }
 
 static float clamp(float value, float minimum, float maximum) {
@@ -56,7 +56,7 @@ void pid_reset(pid_t *state, float integral) {
   state->previousError = 0.0f;
   state->previousMeasurement = 0.0f;
   state->derivative = 0.0f;
-  state->hasPrevious = false;
+  state->hasPrevious = 0;
 }
 
 float pid_step(pid_t *state, float target, float measurement, float dt_s) {
@@ -81,7 +81,7 @@ float pid_step(pid_t *state, float target, float measurement, float dt_s) {
   /* 积分限幅并在输出饱和时约束积分增长。 */
   float proportional = state->config.kp * error;
   float differentiated = state->config.kd * derivative;
-  bool separated =
+  int separated =
       state->config.integralSeparation.enabled && fabsf(error) >= state->config.integralSeparation.threshold;
   float increment = separated ? 0.0f : state->config.ki * error * dt_s;
   float previousIntegral = state->integral;
@@ -109,7 +109,7 @@ float pid_step(pid_t *state, float target, float measurement, float dt_s) {
   state->previousError = error;
   state->previousMeasurement = measurement;
   state->derivative = derivative;
-  state->hasPrevious = true;
+  state->hasPrevious = 1;
   if (state->config.deadband.enabled && fabsf(error) < state->config.deadband.threshold)
     return 0.0f;
   else

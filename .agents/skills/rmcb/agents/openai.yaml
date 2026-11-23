@@ -2,4 +2,4 @@ interface:
 
   display_name: "RMCB"
 
-  short_description: "STM32 OpenOCD 烧录调试、RTT 日志采集与 VOFA+ 遥测连接"
+  short_description: "STM32 OpenOCD 烧录与 GDB 调试"
