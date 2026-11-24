@@ -21,4 +21,11 @@ int controller_pid_update(void *context, float dt_s, float reference, float inpu
  * @return 0。
  */
 int controller_pid_reset(void *context);
+
+/** 构造 PID 计算阶段；pid_ptr 为已创建的 pid_t *，只求值一次。
+ * 返回结构体值，可用于初始化或赋值；停止保留历史，复位清除历史。
+ */
+#define CONTROLLER_PID_UPDATE(pid_ptr) \
+  ((controller_update_t){.func = controller_pid_update, .context = (pid_ptr), \
+                         .reset = controller_pid_reset})
 #endif

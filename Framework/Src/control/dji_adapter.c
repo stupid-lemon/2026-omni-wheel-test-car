@@ -45,3 +45,16 @@ int controller_dji_pushCurrent(void *context, float dt_s, float current_A) {
   motor_dji_setCurrent(context, current_A);
   return 0;
 }
+
+int controller_dji_stop(void *context) {
+  if (!context)
+    debug_panic("CONTROLLER_DJI invalid stop argument");
+  motor_dji_stop(context);
+  return 0;
+}
+
+int controller_dji_reset(void *context) {
+  if (!context)
+    debug_panic("CONTROLLER_DJI invalid reset argument");
+  return motor_dji_reset(context) ? 0 : -1;
+}

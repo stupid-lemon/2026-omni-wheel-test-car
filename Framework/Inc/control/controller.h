@@ -39,26 +39,35 @@ typedef int (*controller_push_f)(void *context, float dt_s, float input);
 typedef int (*controller_hook_f)(void *context);
 typedef struct controller controller_t;
 
+/** 输入阶段；func、stop、reset 共用 context，未指定的钩子为空。 */
+typedef struct {
+  controller_pull_f func; /**< 可选输入操作。 */
+  void *context;          /**< 输入来源，可空。 */
+  controller_hook_f stop;
+  controller_hook_f reset;
+} controller_pull_t;
+
+/** 计算阶段；func、stop、reset 共用 context，未指定的钩子为空。 */
+typedef struct {
+  controller_update_f func; /**< 可选核心计算。 */
+  void *context;            /**< 算法对象，可空。 */
+  controller_hook_f stop;
+  controller_hook_f reset;
+} controller_update_t;
+
+/** 输出阶段；func、stop、reset 共用 context，未指定的钩子为空。 */
+typedef struct {
+  controller_push_f func; /**< 可选输出操作。 */
+  void *context;          /**< 输出去向，可空。 */
+  controller_hook_f stop;
+  controller_hook_f reset;
+} controller_push_t;
+
 /** 固定配置，create 时复制；省略阶段时可将其子结构置零。 */
 typedef struct {
-  struct {
-    controller_pull_f func; /**< 可选输入操作。 */
-    void *context; /**< 输入来源，可空。 */
-    controller_hook_f stop;
-    controller_hook_f reset;
-  } pull;
-  struct {
-    controller_update_f func;       /**< 可选核心计算。 */
-    void *context;                 /**< func、stop 和 reset 的上下文，可空。 */
-    controller_hook_f stop;  /**< 可选算法停止。 */
-    controller_hook_f reset; /**< 可选算法复位。 */
-  } update;
-  struct {
-    controller_push_f func; /**< 可选输出操作。 */
-    void *context; /**< 输出去向，可空。 */
-    controller_hook_f stop;
-    controller_hook_f reset;
-  } push;
+  controller_pull_t pull;
+  controller_update_t update;
+  controller_push_t push;
 } controller_config_t;
 /** 节点生命周期。 */
 typedef enum {
@@ -121,4 +130,9 @@ int controller_pullOutput(controller_t *controller, float dt_s, float target, fl
  * push.context 指向先登记的下游节点；成功返回 0，失败返回 -1。
  */
 int controller_pushOutput(void *context, float dt_s, float reference);
+
+/** 构造串级输出阶段；node_ptr 为先登记的 controller_t *，同时绑定停止和复位。 */
+#define CONTROLLER_PUSH_CONTROLLER(node_ptr) \
+  ((controller_push_t){.func = controller_pushOutput, .context = (node_ptr), \
+                       .stop = controller_stop, .reset = controller_reset})
 #endif
