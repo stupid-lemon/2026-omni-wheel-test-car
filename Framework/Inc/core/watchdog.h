@@ -3,6 +3,9 @@
 
 #include <stdint.h>
 
+/** Read the online status of a created device instance in task context. */
+#define IS_ONLINE(device) ((device).online->status)
+
 /** Registered watchdog state. Its address is valid for the firmware lifetime.
  * Only the watchdog module accesses deadline_ms and timeout_ms.
  * Callers read status in task context. Hold the task scheduler lock when reading

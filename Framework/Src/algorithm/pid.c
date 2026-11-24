@@ -1,4 +1,5 @@
 #include "algorithm/pid.h"
+#include "algorithm/tools.h"
 
 #include <math.h>
 
@@ -23,15 +24,6 @@ static int isValidConfig(const pid_config_t *config) {
     return 0;
   else
     return 1;
-}
-
-static float clamp(float value, float minimum, float maximum) {
-  if (value < minimum)
-    return minimum;
-  if (value > maximum)
-    return maximum;
-  else
-    return value;
 }
 
 void pid_create(pid_t *state, const pid_config_t *config) {

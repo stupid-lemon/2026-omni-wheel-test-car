@@ -1,6 +1,7 @@
 #include "remote/sbus.h"
 
 #include "debug/panic.h"
+#include "algorithm/tools.h"
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -22,23 +23,32 @@ static int isFrameValid(const uint8_t *data) {
   return 1;
 }
 
+static float decodeChannel(const uint8_t *data, unsigned index) {
+  unsigned bit = index * 11U;
+  unsigned byte = 1U + bit / 8U;
+  uint32_t bits = (uint32_t)data[byte] | ((uint32_t)data[byte + 1U] << 8) | ((uint32_t)data[byte + 2U] << 16);
+  uint16_t value = (uint16_t)((bits >> (bit % 8U)) & SBUS_CHANNEL_MASK);
+  return normalizeSymmetric(value, REMOTE_SBUS_CHANNEL_CENTER, REMOTE_SBUS_CHANNEL_HALF_RANGE);
+}
+
 static void decodeSbus(remote_sbus_t *receiver) {
   const uint8_t *data = receiver->frame;
-  for (unsigned i = 0; i < 16; ++i) {
-    unsigned bit = i * 11U;
-    unsigned byte = 1U + bit / 8U;
-    uint32_t bits = (uint32_t)data[byte] | ((uint32_t)data[byte + 1U] << 8) | ((uint32_t)data[byte + 2U] << 16);
-    uint16_t value = (uint16_t)((bits >> (bit % 8U)) & SBUS_CHANNEL_MASK);
-    if (value <= REMOTE_SBUS_CHANNEL_MIN) {
-      receiver->channel[i] = -1.0f;
-    } else if (value >= REMOTE_SBUS_CHANNEL_MAX) {
-      receiver->channel[i] = 1.0f;
-    } else if (value < REMOTE_SBUS_CHANNEL_CENTER) {
-      receiver->channel[i] = ((int32_t)value - REMOTE_SBUS_CHANNEL_CENTER) / REMOTE_SBUS_CHANNEL_LOW_RANGE;
-    } else {
-      receiver->channel[i] = ((int32_t)value - REMOTE_SBUS_CHANNEL_CENTER) / REMOTE_SBUS_CHANNEL_HIGH_RANGE;
-    }
-  }
+  receiver->channel1 = decodeChannel(data, 0U);
+  receiver->channel2 = decodeChannel(data, 1U);
+  receiver->channel3 = decodeChannel(data, 2U);
+  receiver->channel4 = decodeChannel(data, 3U);
+  receiver->channel5 = decodeChannel(data, 4U);
+  receiver->channel6 = decodeChannel(data, 5U);
+  receiver->channel7 = decodeChannel(data, 6U);
+  receiver->channel8 = decodeChannel(data, 7U);
+  receiver->channel9 = decodeChannel(data, 8U);
+  receiver->channel10 = decodeChannel(data, 9U);
+  receiver->channel11 = decodeChannel(data, 10U);
+  receiver->channel12 = decodeChannel(data, 11U);
+  receiver->channel13 = decodeChannel(data, 12U);
+  receiver->channel14 = decodeChannel(data, 13U);
+  receiver->channel15 = decodeChannel(data, 14U);
+  receiver->channel16 = decodeChannel(data, 15U);
   receiver->channel17 = (data[23] & 0x01U) != 0;
   receiver->channel18 = (data[23] & 0x02U) != 0;
 }

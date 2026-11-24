@@ -1,6 +1,7 @@
 #include "remote/vt03.h"
 
 #include "debug/panic.h"
+#include "algorithm/tools.h"
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -21,14 +22,7 @@ static void decodeVt03(remote_vt03_t *receiver) {
     unsigned byte = 2U + bit / 8U;
     uint32_t bits = (uint32_t)frame[byte] | ((uint32_t)frame[byte + 1U] << 8) | ((uint32_t)frame[byte + 2U] << 16);
     int32_t raw = (int32_t)((bits >> (bit % 8U)) & 0x7FFU);
-    float channel = (raw - 1024) / 660.0f;
-    if (channel < -1.0f) {
-      receiver->channel[i] = -1.0f;
-    } else if (channel > 1.0f) {
-      receiver->channel[i] = 1.0f;
-    } else {
-      receiver->channel[i] = channel;
-    }
+    receiver->channel[i] = normalizeSymmetric(raw, 1024.0f, 660.0f);
   }
   receiver->mode = (frame[7] >> 4) & 3U;
   receiver->pause = (frame[7] & 0x40U) != 0;

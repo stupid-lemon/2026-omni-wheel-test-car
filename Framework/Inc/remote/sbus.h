@@ -10,23 +10,36 @@
 #include "bsp/uart.h"
 #include "core/watchdog.h"
 
-/* 接收机模拟通道归一化使用的协议行程。 */
-/** 协议模拟通道下端值。 */
+/* 接收机模拟通道按中心两侧对称行程归一化。 */
+/** 对称归一化下端值。 */
 #define REMOTE_SBUS_CHANNEL_MIN 172U
 /** 协议模拟通道中心值。 */
 #define REMOTE_SBUS_CHANNEL_CENTER 992
-/** 协议模拟通道上端值。 */
-#define REMOTE_SBUS_CHANNEL_MAX 1811U
-/** 中心到下端的归一化行程。 */
-#define REMOTE_SBUS_CHANNEL_LOW_RANGE 820.0f
-/** 中心到上端的归一化行程。 */
-#define REMOTE_SBUS_CHANNEL_HIGH_RANGE 819.0f
+/** 对称归一化上端值。 */
+#define REMOTE_SBUS_CHANNEL_MAX 1812U
+/** 中心到端点的归一化行程。 */
+#define REMOTE_SBUS_CHANNEL_HALF_RANGE 820.0f
 
 #define REMOTE_SBUS_FRAME_LENGTH 25U
 
 /** 接收实例。调用方分配并零初始化，通道字段保存最近完整帧，与 online 均供业务只读，其余字段由组件管理。 */
 typedef struct {
-  float channel[16]; /**< 16 个模拟通道，归一化到 [-1, 1]。 */
+  float channel1; /**< 模拟通道 1，归一化到 [-1, 1]。 */
+  float channel2; /**< 模拟通道 2，归一化到 [-1, 1]。 */
+  float channel3; /**< 模拟通道 3，归一化到 [-1, 1]。 */
+  float channel4; /**< 模拟通道 4，归一化到 [-1, 1]。 */
+  float channel5; /**< 模拟通道 5，归一化到 [-1, 1]。 */
+  float channel6; /**< 模拟通道 6，归一化到 [-1, 1]。 */
+  float channel7; /**< 模拟通道 7，归一化到 [-1, 1]。 */
+  float channel8; /**< 模拟通道 8，归一化到 [-1, 1]。 */
+  float channel9; /**< 模拟通道 9，归一化到 [-1, 1]。 */
+  float channel10; /**< 模拟通道 10，归一化到 [-1, 1]。 */
+  float channel11; /**< 模拟通道 11，归一化到 [-1, 1]。 */
+  float channel12; /**< 模拟通道 12，归一化到 [-1, 1]。 */
+  float channel13; /**< 模拟通道 13，归一化到 [-1, 1]。 */
+  float channel14; /**< 模拟通道 14，归一化到 [-1, 1]。 */
+  float channel15; /**< 模拟通道 15，归一化到 [-1, 1]。 */
+  float channel16; /**< 模拟通道 16，归一化到 [-1, 1]。 */
   remote_switch_t channel17;    /**< 数字通道 17。 */
   remote_switch_t channel18;    /**< 数字通道 18。 */
   watchdog_t *online; /**< 创建后通过 online->status 读取实时在线状态。 */
