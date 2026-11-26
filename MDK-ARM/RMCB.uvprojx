@@ -1950,21 +1950,6 @@
           <GroupName>Framework/algorithm</GroupName>
           <Files>
             <File>
-              <FileName>math_type.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/algorithm/math_type.c</FilePath>
-            </File>
-            <File>
-              <FileName>attitude.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/algorithm/attitude.c</FilePath>
-            </File>
-            <File>
-              <FileName>crc.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/algorithm/crc.c</FilePath>
-            </File>
-            <File>
               <FileName>encode.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Framework/Src/algorithm/encode.c</FilePath>
@@ -1975,35 +1960,15 @@
               <FilePath>../Framework/Src/algorithm/pid.c</FilePath>
             </File>
             <File>
-              <FileName>planner.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/algorithm/planner.c</FilePath>
-            </File>
-            <File>
               <FileName>ringbuffer.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Framework/Src/algorithm/ringbuffer.c</FilePath>
-            </File>
-            <File>
-              <FileName>smoother.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/algorithm/smoother.c</FilePath>
             </File>
           </Files>
         </Group>
         <Group>
           <GroupName>Framework/bsp</GroupName>
           <Files>
-            <File>
-              <FileName>adc.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/bsp/adc.c</FilePath>
-            </File>
-            <File>
-              <FileName>flash.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/bsp/flash.c</FilePath>
-            </File>
             <File>
               <FileName>gpio.c</FileName>
               <FileType>1</FileType>
@@ -2018,16 +1983,6 @@
               <FileName>can.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Framework/Src/bsp/can.c</FilePath>
-            </File>
-            <File>
-              <FileName>i2c.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/bsp/i2c.c</FilePath>
-            </File>
-            <File>
-              <FileName>spi.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/bsp/spi.c</FilePath>
             </File>
             <File>
               <FileName>uart.c</FileName>
@@ -2045,29 +2000,9 @@
           <GroupName>Framework/device</GroupName>
           <Files>
             <File>
-              <FileName>bmi088.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/device/bmi088.c</FilePath>
-            </File>
-            <File>
-              <FileName>buzzer.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/device/buzzer.c</FilePath>
-            </File>
-            <File>
-              <FileName>ist8310.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/device/ist8310.c</FilePath>
-            </File>
-            <File>
               <FileName>led.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Framework/Src/device/led.c</FilePath>
-            </File>
-            <File>
-              <FileName>key.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/device/key.c</FilePath>
             </File>
           </Files>
         </Group>
@@ -2089,120 +2024,15 @@
               <FileType>1</FileType>
               <FilePath>../Framework/Src/motor/dji.c</FilePath>
             </File>
-            <File>
-              <FileName>dm.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/motor/dm.c</FilePath>
-            </File>
           </Files>
         </Group>
         <Group>
           <GroupName>Framework/remote</GroupName>
           <Files>
             <File>
-              <FileName>dbus.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/remote/dbus.c</FilePath>
-            </File>
-            <File>
               <FileName>sbus.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Framework/Src/remote/sbus.c</FilePath>
-            </File>
-            <File>
-              <FileName>vt03.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/remote/vt03.c</FilePath>
-            </File>
-          </Files>
-        </Group>
-        <Group>
-          <GroupName>Framework/communication</GroupName>
-          <Files>
-            <File>
-              <FileName>communication.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/communication/communication.c</FilePath>
-            </File>
-            <File>
-              <FileName>transport.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/communication/transport.c</FilePath>
-            </File>
-            <File>
-              <FileName>computer.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/communication/computer.c</FilePath>
-            </File>
-            <File>
-              <FileName>board.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/communication/board.c</FilePath>
-            </File>
-            <File>
-              <FileName>referee.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/communication/referee.c</FilePath>
-            </File>
-          </Files>
-        </Group>
-        <Group>
-          <GroupName>Framework/sensor</GroupName>
-          <Files>
-            <File>
-              <FileName>imu.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/sensor/imu.c</FilePath>
-            </File>
-            <File>
-              <FileName>imu_heat.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/sensor/imu_heat.c</FilePath>
-            </File>
-            <File>
-              <FileName>imu_sample.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/sensor/imu_sample.c</FilePath>
-            </File>
-            <File>
-              <FileName>imu_calibration.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/sensor/imu_calibration.c</FilePath>
-            </File>
-            <File>
-              <FileName>imu_estimate.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/sensor/imu_estimate.c</FilePath>
-            </File>
-          </Files>
-        </Group>
-        <Group>
-          <GroupName>Framework/control</GroupName>
-          <Files>
-            <File>
-              <FileName>controller.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/control/controller.c</FilePath>
-            </File>
-            <File>
-              <FileName>pid_adapter.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/control/pid_adapter.c</FilePath>
-            </File>
-            <File>
-              <FileName>dji_adapter.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/control/dji_adapter.c</FilePath>
-            </File>
-          </Files>
-        </Group>
-        <Group>
-          <GroupName>Framework/daemon</GroupName>
-          <Files>
-            <File>
-              <FileName>daemon.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Framework/Src/daemon/daemon.c</FilePath>
             </File>
           </Files>
         </Group>
@@ -2213,6 +2043,11 @@
               <FileName>robot_main.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Application/Src/robot_main.c</FilePath>
+            </File>
+            <File>
+              <FileName>chassis.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Application/Src/chassis.c</FilePath>
             </File>
           </Files>
         </Group>
