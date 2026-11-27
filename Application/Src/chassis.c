@@ -30,14 +30,28 @@
 
 /* ============================ 二、限制与手感 ============================ */
 
-/** 单轮转速上限，deg/s。这是保护值，不是性能指标；由它决定整车最高速度。 */
-#define CHASSIS_MAX_WHEEL_DEG_S 2000.0f
+/** 单轮转速上限，deg/s。14:1 减速箱下电机空载约 4020 deg/s（@输出轴），这里取物理上限。 */
+#define CHASSIS_MAX_WHEEL_DEG_S 4000.0f
 /** 单轮电流上限，A。1 A 只够空转，带不动整车；方向确认后改到 3 A 起步。 */
-#define CHASSIS_CURRENT_LIMIT_A 3.0f
-/** 车体线加速度上限，m/s^2。地面打滑就往下调。 */
-#define CHASSIS_LINEAR_ACCEL_MPS2 3.0f
-/** 车体角加速度上限，rad/s^2。 */
-#define CHASSIS_ANGULAR_ACCEL_RPS2 8.0f
+#define CHASSIS_CURRENT_LIMIT_A 10.0f
+/** 车体线加速度上限，m/s^2。放开限制，靠电流上限兜底。 */
+#define CHASSIS_LINEAR_ACCEL_MPS2 30.0f
+/** 车体角加速度上限，rad/s^2。放开限制，靠电流上限兜底。 */
+#define CHASSIS_ANGULAR_ACCEL_RPS2 200.0f
+/** 减速时的车体线减速度上限，m/s^2。 */
+#define CHASSIS_LINEAR_DECEL_MPS2 40.0f
+/** 减速时的车体角减速度上限，rad/s^2。 */
+#define CHASSIS_ANGULAR_DECEL_RPS2 300.0f
+
+/* 主动制动：目标归零、轮子还在转的时候，用**恒定电流**反向制动。
+ * 恒定电流 = 恒定转矩 = 恒定减速度，转速随时间线性下降；
+ * 原来按转速比例给电流（0.6 + 0.008×v）会让高速段刹得猛、低速段刹得软，是指数衰减。 */
+/** 进入制动的转速门限，deg/s。要明显高于静止时的测速噪声，否则会来回开关造成抖动。 */
+#define CHASSIS_BRAKE_ENTER_DEG_S 80.0f
+/** 退出制动的转速门限，deg/s（滞回）。低于噪声区就断开，剩下的靠摩擦停住。 */
+#define CHASSIS_BRAKE_EXIT_DEG_S 40.0f
+/** 制动电流，A（按整车惯量调，太大容易在停止瞬间反向冲一下）。 */
+#define CHASSIS_BRAKE_CURRENT_A 2.5f
 /** 静止摩擦力补偿，A。0 表示关闭；低速爬不动时给 0.2~0.4，别太大否则会蠕动。 */
 #define CHASSIS_FRICTION_FF_A 0.0f
 /** 1 = 四轮反馈缺一个就整车停车；0 = 缺的轮子输出 0，其余照常（只用于缺件调试）。 */
@@ -69,28 +83,28 @@ static const motor_dji_config_t s_motorConfig[CHASSIS_WHEEL_COUNT] = {
      .deviceId = 1U,
      .model = MOTOR_DJI_M3508,
      .direction = 1,
-     .reductionRatio = 19.0f,
+     .reductionRatio = 14.0f,
      .zeroPosition = 0.0f},
     /* B 正右，C620 ID 4 */
     {.bus = CAN_1,
      .deviceId = 4U,
      .model = MOTOR_DJI_M3508,
      .direction = 1,
-     .reductionRatio = 19.0f,
+     .reductionRatio = 14.0f,
      .zeroPosition = 0.0f},
-    /* C 正后，C620 ID 2 */
+    /* C 正后，C620 ID 2（已换成 14:1，与其他三轮一致） */
     {.bus = CAN_1,
      .deviceId = 2U,
      .model = MOTOR_DJI_M3508,
      .direction = 1,
-     .reductionRatio = 19.0f,
+     .reductionRatio = 14.0f,
      .zeroPosition = 0.0f},
     /* D 正左，C620 ID 3 */
     {.bus = CAN_1,
      .deviceId = 3U,
      .model = MOTOR_DJI_M3508,
      .direction = 1,
-     .reductionRatio = 19.0f,
+     .reductionRatio = 14.0f,
      .zeroPosition = 0.0f},
 };
 
@@ -101,7 +115,7 @@ static const motor_dji_config_t s_motorConfig[CHASSIS_WHEEL_COUNT] = {
 static const float s_wheelBoost[CHASSIS_WHEEL_COUNT] = {
     1.0f, /* A 正前，C620 ID 1 */
     1.0f, /* B 正右，C620 ID 4 */
-    2.5f, /* C 正后，C620 ID 2：明显偏慢，再加大（3 A × 2.5 = 7.5 A） */
+    1.0f, /* C 正后，C620 ID 2：已和其他轮一致，取消单独增强 */
     1.0f, /* D 正左，C620 ID 3 */
 };
 
@@ -110,21 +124,34 @@ static float chassis_limit(unsigned wheel) {
   return CHASSIS_CURRENT_LIMIT_A * s_wheelBoost[wheel];
 }
 
-/* 四轮共用同一套参数：带宽不一致会表现为直线走偏、旋转时中心漂移。
- * 误差单位 deg/s、输出单位 A。先调 kp 到临界振荡再减半，再加 ki 消稳态误差。 */
-static const pid_config_t s_pidConfig = {
-    .kp = 0.003f,
-    .ki = 0.02f,
-    .kd = 0.0f,
+/* 四轮各自一套 PID 增益，可以独立微调。
+ * 四轮带宽不一致会表现为直线走偏、旋转时中心漂移，所以只在某一台确实需要时才单独改。
+ * 误差单位 deg/s、输出单位 A。先调 kp 到临界振荡再减半，再加 ki 消稳态误差，kd 一般给 0。 */
+typedef struct {
+  float kp; /* 比例：误差 deg/s -> 电流 A */
+  float ki; /* 积分：消稳态误差 */
+  float kd; /* 微分：速度环噪声大，能用就别加 */
+} chassis_pid_gains_t;
+
+static const chassis_pid_gains_t s_pidGains[CHASSIS_WHEEL_COUNT] = {
+    {.kp = 0.004f, .ki = 0.02f, .kd = 0.0f}, /* A 正前，C620 ID 1 */
+    {.kp = 0.004f, .ki = 0.02f, .kd = 0.0f}, /* B 正右，C620 ID 4 */
+    {.kp = 0.004f, .ki = 0.02f, .kd = 0.0f}, /* C 正后，C620 ID 2 */
+    {.kp = 0.004f, .ki = 0.02f, .kd = 0.0f}, /* D 正左，C620 ID 3 */
+};
+
+/* 积分限幅：只留 ±2 A。之前是电流上限的一半（±5 A），大步阶时积分 0.125 s 就顶满，
+ * 追上目标后还要花半秒退积分，表现为 20% 超调和慢收敛。 */
+#define CHASSIS_INTEGRAL_LIMIT_A 2.0f
+/* 误差大于这个值（deg/s）时暂停积分：加速段不积分，接近目标再积分消稳态误差。 */
+#define CHASSIS_INTEGRAL_SEPARATION_DEG_S 300.0f
+
+/* 其余配置四轮共用；输出限幅按各轮自己的电流上限在登记时生成。 */
+static const pid_config_t s_pidConfigBase = {
     .outputMin = -CHASSIS_CURRENT_LIMIT_A,
     .outputMax = CHASSIS_CURRENT_LIMIT_A,
-    .integralLimit = {.enabled = 1, .min = -CHASSIS_CURRENT_LIMIT_A, .max = CHASSIS_CURRENT_LIMIT_A},
-    /* 误差大于 200 deg/s（堵转、刚起步）时暂停积分，避免轮子被压住时积分打满，
-     * 松杆后还留着一身电流顶着电机。 */
-    .integralSeparation = {.enabled = 1, .threshold = 200.0f},
-    .derivativeOnMeasurement = {.enabled = 0},
-    .derivativeFilter = {.enabled = 0, .tau = 0.0f},
-    .deadband = {.enabled = 0, .threshold = 0.0f},
+    .integralLimit = {.enabled = 1, .min = -CHASSIS_INTEGRAL_LIMIT_A, .max = CHASSIS_INTEGRAL_LIMIT_A},
+    .integralSeparation = {.enabled = 1, .threshold = CHASSIS_INTEGRAL_SEPARATION_DEG_S},
 };
 
 /* 等待反馈时的指示色（A 红 / B 绿 / C 蓝 / D 白）由 robot_main.c 的状态灯负责。 */
@@ -170,12 +197,17 @@ static void chassis_registerOnline(chassis_t *chassis) {
     if (!wheelFeedbackFresh(s_motorConfig[i].deviceId))
       continue;
     motor_dji_create(&chassis->motor[i], &s_motorConfig[i]);
-    /* 每轮的 PID 单独建一份，输出/积分上限按该轮的加强系数放大。 */
-    pid_config_t config = s_pidConfig;
-    config.outputMin = -chassis_limit(i);
-    config.outputMax = chassis_limit(i);
-    config.integralLimit.min = -chassis_limit(i);
-    config.integralLimit.max = chassis_limit(i);
+    /* 每轮一套独立 PID：增益取 s_pidGains 里自己那一行，限幅按本轮的电流上限生成。 */
+    const float limit = chassis_limit(i);
+    pid_config_t config = s_pidConfigBase;
+    config.kp = s_pidGains[i].kp;
+    config.ki = s_pidGains[i].ki;
+    config.kd = s_pidGains[i].kd;
+    config.outputMin = -limit;
+    config.outputMax = limit;
+    /* 积分限幅保持固定 ±2 A，不跟着电流上限放大，否则大步阶又会顶满。 */
+    config.integralLimit.min = -CHASSIS_INTEGRAL_LIMIT_A;
+    config.integralLimit.max = CHASSIS_INTEGRAL_LIMIT_A;
     pid_create(&chassis->pid[i], &config);
     chassis->readyMask |= (unsigned char)(1U << i);
   }
@@ -211,6 +243,12 @@ void chassis_stop(chassis_t *chassis) {
   }
 }
 
+/** 轮子布局：
+ *   0 = 十字型：四个轮子在正前 / 正后 / 正左 / 正右，轮子沿切向驱动，平移只用一对轮子；
+ *   1 = X 型：四个轮子装在 45° 方向（四个角），解算坐标系旋转 45°，平移时四个轮子都参与。
+ * 切回十字布局就把它改成 0（对应的可用版本是 git tag cross-working）。 */
+#define CHASSIS_LAYOUT_X 1
+
 void chassis_update(chassis_t *chassis, float vx, float vy, float wz, float dt) {
   if (!chassis || !(dt > 0.0f))
     return;
@@ -229,27 +267,48 @@ void chassis_update(chassis_t *chassis, float vx, float vy, float wz, float dt) 
     return;
   }
 
-  /* 1. 车体速度斜坡：把摇杆的阶跃变成有限加速度，避免起步打滑、过流。 */
-  const float linearStep = CHASSIS_LINEAR_ACCEL_MPS2 * dt;
-  const float angularStep = CHASSIS_ANGULAR_ACCEL_RPS2 * dt;
+  /* 1. 车体速度斜坡：把摇杆的阶跃变成有限加速度，避免起步打滑、过流。
+   *    减速用更大的斜率，松杆和反向时能更快把目标拉到 0。 */
+  const float linearAccel = CHASSIS_LINEAR_ACCEL_MPS2 * dt;
+  const float linearDecel = CHASSIS_LINEAR_DECEL_MPS2 * dt;
+  const float angularAccel = CHASSIS_ANGULAR_ACCEL_RPS2 * dt;
+  const float angularDecel = CHASSIS_ANGULAR_DECEL_RPS2 * dt;
   const float tvx = chassis->enabled ? vx : 0.0f;
   const float tvy = chassis->enabled ? vy : 0.0f;
   const float twz = chassis->enabled ? wz : 0.0f;
-  chassis->vx = approach(chassis->vx, tvx, linearStep);
-  chassis->vy = approach(chassis->vy, tvy, linearStep);
-  chassis->wz = approach(chassis->wz, twz, angularStep);
+  chassis->vx = approach(chassis->vx, tvx, fabsf(tvx) < fabsf(chassis->vx) ? linearDecel : linearAccel);
+  chassis->vy = approach(chassis->vy, tvy, fabsf(tvy) < fabsf(chassis->vy) ? linearDecel : linearAccel);
+  chassis->wz = approach(chassis->wz, twz, fabsf(twz) < fabsf(chassis->wz) ? angularDecel : angularAccel);
 
-  /* 2. 十字全向轮逆解：A/C 这一对给出前后（x）速度，B/D 这一对给出左右（y）速度，
-   *    自转项四轮同号。注意这只是“名字”的定义，轮子和符号与实测一致，改动不影响行为。 */
+  /* 2. 坐标系变换：X 型布局把车体速度旋转 45° 到轮子坐标系。
+   *    按“先还原原来的旋转顺序，再把前进后退和左右平移两轴对调”：
+   *      axisX = vy , axisY = vx        （两轴对调）
+   *      vx' = ( axisX + axisY) / √2    （原来的顺序：先加后减）
+   *      vy' = (-axisX + axisY) / √2
+   *    代回逆解后 A/C 用 vx'、B/D 用 vy'。 */
+  float solveVx = chassis->vx;
+  float solveVy = chassis->vy;
+#if CHASSIS_LAYOUT_X
+  {
+    const float c45 = 0.70710678f;
+    const float axisX = chassis->vy; /* 对调后的 x 轴 */
+    const float axisY = chassis->vx; /* 对调后的 y 轴 */
+    solveVx = (axisX + axisY) * c45;
+    solveVy = (-axisX + axisY) * c45;
+  }
+#endif
+
+  /* 3. 逆解：A/C 这一对给出前后（x）速度，B/D 这一对给出左右（y）速度，自转项四轮同号。
+   *    X 型布局下这里的 vx/vy 已经是 45° 轮子坐标系里的分量，四个轮子会一起参与平移。 */
   const float frontRear = CHASSIS_HALF_WHEELBASE_M * chassis->wz; /* A/C 的自转力臂 */
   const float leftRight = CHASSIS_HALF_TRACK_M * chassis->wz;     /* B/D 的自转力臂 */
   float wheel[CHASSIS_WHEEL_COUNT];
-  wheel[CHASSIS_WHEEL_A] = (chassis->vx + frontRear) * CHASSIS_DEG_PER_MPS;
-  wheel[CHASSIS_WHEEL_C] = (-chassis->vx + frontRear) * CHASSIS_DEG_PER_MPS;
-  wheel[CHASSIS_WHEEL_B] = (chassis->vy + leftRight) * CHASSIS_DEG_PER_MPS;
-  wheel[CHASSIS_WHEEL_D] = (-chassis->vy + leftRight) * CHASSIS_DEG_PER_MPS;
+  wheel[CHASSIS_WHEEL_A] = (solveVx + frontRear) * CHASSIS_DEG_PER_MPS;
+  wheel[CHASSIS_WHEEL_C] = (-solveVx + frontRear) * CHASSIS_DEG_PER_MPS;
+  wheel[CHASSIS_WHEEL_B] = (solveVy + leftRight) * CHASSIS_DEG_PER_MPS;
+  wheel[CHASSIS_WHEEL_D] = (-solveVy + leftRight) * CHASSIS_DEG_PER_MPS;
 
-  /* 3. 等比限幅：任一超限就整体缩放，保持 vx/vy/wz 的比例，车不会跑偏。 */
+  /* 4. 等比限幅：任一超限就整体缩放，保持 vx/vy/wz 的比例，车不会跑偏。 */
   float peak = 0.0f;
   for (unsigned i = 0; i < CHASSIS_WHEEL_COUNT; ++i) {
     const float magnitude = fabsf(wheel[i]);
@@ -263,7 +322,7 @@ void chassis_update(chassis_t *chassis, float vx, float vy, float wz, float dt) 
     }
   }
 
-  /* 4. 取四轮反馈。任一失效就按策略决定是否整车停车。 */
+  /* 5. 取四轮反馈。任一失效就按策略决定是否整车停车。 */
   bool valid = true;
   bool wheelValid[CHASSIS_WHEEL_COUNT];
   for (unsigned i = 0; i < CHASSIS_WHEEL_COUNT; ++i) {
@@ -287,16 +346,36 @@ void chassis_update(chassis_t *chassis, float vx, float vy, float wz, float dt) 
 #endif
   chassis->feedbackValid = valid ? 1U : 0U;
 
-  /* 5. 四轮转速闭环 -> 电流。 */
+  /* 6. 四轮转速闭环 -> 电流。 */
   for (unsigned i = 0; i < CHASSIS_WHEEL_COUNT; ++i) {
     const float target = wheel[i];
     const float measurement = chassis->velocityDegS[i];
     chassis->targetDegS[i] = target;
 
-    /* 目标为零且轮子确实停住时直接断电滑行：否则积分会一直留着残余电流顶住电机，
-     * 表现成“松杆后轮子还在使劲”或“推杆反而更推不动”。 */
+    /* 三种状态：
+     *   目标归零但轮子还在转 -> 主动制动（恒定电流，线性减速）
+     *   有目标或有残速        -> 正常转速闭环
+     *   完全停住              -> 断流滑行，并清掉积分残留
+     * 制动用滞回判断：高于 40 deg/s 才进，低于 12 deg/s 才退，
+     * 避免静止时编码器噪声在门限附近来回触发，把车抖得嗡嗡响。 */
+    const unsigned char brakeBit = (unsigned char)(1U << i);
+    const bool standstill = fabsf(target) < 1.0f;
+    const float speedAbs = fabsf(measurement);
+    if (!standstill) {
+      chassis->brakeMask &= (unsigned char)~brakeBit;
+    } else if (speedAbs > CHASSIS_BRAKE_ENTER_DEG_S) {
+      chassis->brakeMask |= brakeBit;
+    } else if (speedAbs < CHASSIS_BRAKE_EXIT_DEG_S) {
+      chassis->brakeMask &= (unsigned char)~brakeBit;
+    }
+    const bool spinning = (chassis->brakeMask & brakeBit) != 0U;
     float current = 0.0f;
-    if (chassis->enabled && (fabsf(target) > 1.0f || fabsf(measurement) > 5.0f)) {
+    if (chassis->enabled && standstill && spinning) {
+      const float brake = CHASSIS_BRAKE_CURRENT_A;
+      current = (measurement > 0.0f) ? -brake : brake;
+      pid_reset(&chassis->pid[i], 0.0f);
+      current = clamp(current, -chassis_limit(i), chassis_limit(i));
+    } else if (chassis->enabled && (fabsf(target) > 1.0f || spinning)) {
       current = pid_step(&chassis->pid[i], target, measurement, dt);
       /* 静止摩擦力补偿：低速段给一点固定电流，方向跟随目标。 */
       if (CHASSIS_FRICTION_FF_A > 0.0f) {

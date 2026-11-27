@@ -14,30 +14,44 @@
 
 ## 轮子布局
 
-```
-            A 正前 (ID 1)
-                 │
-   D 正左(3) ────┼──── B 正右 (ID 4)
-                 │
-            C 正后 (ID 2)
-```
+底盘支持两种布局，在 `Application/Src/chassis.c` 顶部用 `CHASSIS_LAYOUT_X` 切换：
 
-编号顺时针 A→B→C→D，对应的 C620 ID 是 **A=1、B=4、C=2、D=3**。
-实测相对的两台是 **ID1/ID2** 和 **ID3/ID4**：前者装在正前/正后（管前后），后者装在正右/正左（管平移）。十字布局的轮子分工是固定的：
+| 宏 | 布局 | 特点 |
+|---|---|---|
+| `0` | 十字型 | 轮子在正前/正后/正左/正右，平移只用一对轮子 |
+| `1` | **X 型（当前）** | 轮子在四个角，解算坐标系旋转 45°，平移时四个轮子都参与 |
 
-| 指令 | 参与轮子 |
-|---|---|
-| vx 前后 | 只有 A、C（一正一反） |
-| vy 左右 | 只有 B、D（一正一反） |
-| wz 自转 | 四个轮子同向 |
-
-解算：
+当前是 **X 型**，俯视：
 
 ```
-A = ( vx + l·wz) · K      C = (-vx + l·wz) · K
-B = ( vy + w·wz) · K      D = (-vy + w·wz) · K
-K = 57.2958 / 轮半径(m)      单位：m/s -> deg/s
+      A ╲        ╱ B
+         ╲      ╱
+         ╱      ╲
+      D ╱        ╲ C
 ```
+
+编号顺时针 A→B→C→D，对应的 C620 ID 是 **A=1、B=4、C=2、D=3**（ID 与物理位置不是按顺序装的）。
+
+X 型解算 = 先把**前进后退和左右平移两轴对调**，再做 45° 旋转（旋转沿用十字型原来的加减顺序）：
+
+```
+axisX = vy ,  axisY = vx
+vx' = ( axisX + axisY) · 0.7071
+vy' = (-axisX + axisY) · 0.7071
+
+A = ( vx' + l·wz) · K      C = (-vx' + l·wz) · K
+B = ( vy' + w·wz) · K      D = (-vy' + w·wz) · K
+K = 57.2958 / 轮半径(m)        单位：m/s -> deg/s
+```
+
+展开后：
+
+```
+A = ( vx + vy)/√2 + r·wz      B = ( vx - vy)/√2 + r·wz
+C = (-vx - vy)/√2 + r·wz      D = (-vx + vy)/√2 + r·wz
+```
+
+前进时对角两轮同向、相邻两轮反向，四个轮子都参与。
 
 ## 控制链
 
@@ -55,19 +69,27 @@ CH2 前后 / CH1 左右 / CH4 转向
 
 ## 要改的参数
 
-全部在 `Application/Src/chassis.c` 顶部：
+几何与限制在 `Application/Src/chassis.c` 顶部，摇杆量程在 `robot_main.c`：
 
 ```c
-CHASSIS_WHEEL_RADIUS_MM    75     // 轮子有效半径，mm
-CHASSIS_HALF_WHEELBASE_MM  210    // 半轴距 l，mm
-CHASSIS_HALF_TRACK_MM      210    // 半轮距 w，mm
-CHASSIS_MAX_WHEEL_DEG_S    2000   // 单轮转速保护上限
-CHASSIS_CURRENT_LIMIT_A    3.0f   // 单轮电流上限，第一次验证方向先改 1.0f
-CHASSIS_LINEAR_ACCEL_MPS2  3.0f   // 线加速度上限，打滑就降到 2.0
+/* chassis.c */
+CHASSIS_WHEEL_RADIUS_MM    75       // 轮子有效半径，mm
+CHASSIS_HALF_WHEELBASE_MM  210      // X 型：轮心到车体中心的距离（l = w）
+CHASSIS_HALF_TRACK_MM      210
+CHASSIS_MAX_WHEEL_DEG_S    4000     // 单轮转速上限（14:1 电机的物理上限）
+CHASSIS_CURRENT_LIMIT_A    10.0f    // 单轮电流上限
+CHASSIS_LINEAR_ACCEL_MPS2  30.0f    // 线加速度上限（放开，靠电流兜底）
+CHASSIS_INTEGRAL_LIMIT_A   2.0f     // 积分限幅，防大步阶超调
+CHASSIS_BRAKE_ENTER_DEG_S  80.0f    // 高于此转速才主动制动
+CHASSIS_BRAKE_EXIT_DEG_S   40.0f    // 低于此转速断开，靠摩擦停
+
+/* robot_main.c */
+APP_MAX_LINEAR_MPS         4.0f     // 满舵 4 m/s
+APP_MAX_ANGULAR_RPS        22.0f    // 满舵 22 rad/s（约 3530 deg/s 轮速）
 ```
 
-以及 `s_motorConfig` 里四个 `direction`（现在按镜像安装猜的是 `+1, -1, -1, +1`），
-**必须架空实测**：填反是正反馈，飞车。
+四台电调的减速比按实车配置在 `s_motorConfig` 里（当前四轮都是 **14:1**），
+四轮 PID 增益在 `s_pidGains` 里，**目前四轮相同**；只有在某一台确实跟踪异常时才单独改那一行。
 
 摇杆通道在 `robot_main.c` 的 `chassis_task` 里（`channel1` / `channel2` / `channel4`），
 方向反了改 `APP_SIGN_*`。

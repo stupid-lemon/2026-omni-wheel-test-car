@@ -1,8 +1,10 @@
 /**
  * @file chassis.h
- * @brief 四轮十字全向底盘：车体速度 -> 四轮转速 -> 转速闭环。
+ * @brief 四轮全向底盘：车体速度 -> 四轮转速 -> 转速闭环。
  *
- * 布局（俯视，车头朝上）：
+ * 支持两种布局，由 chassis.c 顶部的 CHASSIS_LAYOUT_X 切换：
+ *
+ * 十字型（0）：轮子在正前 / 正后 / 正左 / 正右
  *
  *              A 正前
  *              │
@@ -10,16 +12,22 @@
  *              │
  *              C 正后
  *
+ *   vx 前后 -> 只有 A、C 转；vy 左右 -> 只有 B、D 转；wz 四轮同向。
+ *
+ * X 型（1）：四个轮子装在 45° 的四个角，解算坐标系整体旋转 45°
+ *
+ *        A ╲      ╱ B
+ *           ╲    ╱
+ *           ╱    ╲
+ *        D ╱      ╲ C
+ *
+ *   平移时四个轮子一起参与（这也是和十字型最直观的区别），wz 仍是四轮同向。
+ *
  * 编号顺时针 A -> B -> C -> D，本车实测：相对的两台是 ID1/ID2 和 ID3/ID4，
  * 对应 A=1、B=4、C=2、D=3（ID 与物理位置不是按顺序装的，见 chassis.c 里的说明）。
  *
  * 约定（全工程统一，不得随意更改）：
  *   x 向前、y 向左、wz 逆时针为正；速度单位 m/s、rad/s，轮速 deg/s，电流 A。
- *
- * 十字布局的轮子分工是固定的，看到“只有一个轮子转”不是故障：
- *   vx 前后  -> 只有 A、C 转（正前、正后）
- *   vy 左右  -> 只有 B、D 转（正右、正左）
- *   wz 自转  -> 四个轮子同向一起转
  */
 #ifndef RMCB_APP_CHASSIS_H_
 #define RMCB_APP_CHASSIS_H_
@@ -67,6 +75,7 @@ typedef struct chassis {
   unsigned char enabled;
   unsigned char feedbackValid;
   unsigned char readyMask;
+  unsigned char brakeMask; /**< bit0..3：该轮是否处于主动制动（带滞回）。 */
 } chassis_t;
 
 /**

@@ -16,16 +16,17 @@
  * 这只是名字，和摇杆/轮子的实际对应关系与上一版一致，没有改行为。 */
 
 /* 摇杆方向反了就改这里，不用动解算。
- * VX 取 -1 是上一版在“左右平移”这条链路上实测出来的符号，改名后跟着这条链路一起变成 VX。 */
+ * VX/VY 都取 -1 是这台 T8FB 实测出来的符号：两路摇杆的正方向和车体 x/y 正方向相反。 */
 #define APP_SIGN_VX -1.0f
-#define APP_SIGN_VY 1.0f
+#define APP_SIGN_VY -1.0f
 #define APP_SIGN_WZ 1.0f
 
 /* ============================ 二、手感与周期 ============================ */
 
 /** 满舵对应的车体速度。真正的保护在 chassis.c 的轮速上限，这里只调手感。 */
-#define APP_MAX_LINEAR_MPS 1.0f
-#define APP_MAX_ANGULAR_RPS 3.0f
+#define APP_MAX_LINEAR_MPS 4.0f
+/** 满舵角速度；22 rad/s 时单轮约 3530 deg/s，正好是 14:1 电机的物理上限。 */
+#define APP_MAX_ANGULAR_RPS 22.0f
 /** 摇杆死区。 */
 #define APP_DEADBAND 0.05f
 /** 使能前要求三路摇杆回中的阈值，略大于死区，防止上电窜车。 */
