@@ -25,8 +25,14 @@
 
 /** 满舵对应的车体速度。真正的保护在 chassis.c 的轮速上限，这里只调手感。 */
 #define APP_MAX_LINEAR_MPS 4.0f
-/** 满舵角速度；22 rad/s 时单轮约 3530 deg/s，正好是 14:1 电机的物理上限。 */
-#define APP_MAX_ANGULAR_RPS 22.0f
+/** 满舵角速度；原 22 rad/s（单轮约 3530 deg/s）实测"转得太快、有冲感"，
+ *  降到 12 rad/s ≈ 1.9 转/秒，单轮约 1930 deg/s。 */
+#define APP_MAX_ANGULAR_RPS 12.0f
+/** 转向摇杆曲线：三次项权重。0=线性，1=纯三次。0.55 让小舵更细腻、满舵不缩水。 */
+#define APP_TURN_EXPO 0.55f
+/** 前进偏航微调，rad/s per (m/s)：补偿机械性右偏，只随前进速度生效、停车不转。
+ *  0 = 不补偿；先测出偏多少再给值（右偏给负、左偏给正，取决于 APP_SIGN_WZ）。 */
+#define APP_YAW_TRIM_PER_MPS 0.0f
 /** 摇杆死区。 */
 #define APP_DEADBAND 0.05f
 /** 使能前要求三路摇杆回中的阈值，略大于死区，防止上电窜车。 */
@@ -68,13 +74,18 @@ static void lamp_write(uint8_t r, uint8_t g, uint8_t b, float level) {
   led_setColor(r, g, b, level);
 }
 
-/** 死区内为 0，死区外把剩余行程线性拉伸到满量程。 */
-static float stick_axis(float channel, float fullScale) {
+/** 死区内为 0，死区外把剩余行程拉伸到 [-1, 1]。 */
+static float stick_unit(float channel) {
   if (channel > APP_DEADBAND)
-    return (channel - APP_DEADBAND) / (1.0f - APP_DEADBAND) * fullScale;
+    return (channel - APP_DEADBAND) / (1.0f - APP_DEADBAND);
   if (channel < -APP_DEADBAND)
-    return (channel + APP_DEADBAND) / (1.0f - APP_DEADBAND) * fullScale;
+    return (channel + APP_DEADBAND) / (1.0f - APP_DEADBAND);
   return 0.0f;
+}
+
+/** 三次曲线：小幅更细腻、大幅仍到满量程。expo=0 线性，expo=1 纯三次。 */
+static float stick_shape(float unit, float expo) {
+  return unit * (1.0f - expo) + expo * unit * unit * unit;
 }
 
 /** 三路摇杆是否都在使能阈值内。 */
@@ -152,9 +163,11 @@ static void chassis_task(void *argument) {
     float vy = 0.0f;
     float wz = 0.0f;
     if (running) {
-      vx = stick_axis(raw[1], APP_MAX_LINEAR_MPS) * APP_SIGN_VX;
-      vy = stick_axis(raw[0], APP_MAX_LINEAR_MPS) * APP_SIGN_VY;
-      wz = stick_axis(raw[2], APP_MAX_ANGULAR_RPS) * APP_SIGN_WZ;
+      vx = stick_unit(raw[1]) * APP_MAX_LINEAR_MPS * APP_SIGN_VX;
+      vy = stick_unit(raw[0]) * APP_MAX_LINEAR_MPS * APP_SIGN_VY;
+      wz = stick_shape(stick_unit(raw[2]), APP_TURN_EXPO) * APP_MAX_ANGULAR_RPS * APP_SIGN_WZ;
+      /* 机械性航向偏置：只跟前进速度成比例，静止不会自己转。 */
+      wz += APP_YAW_TRIM_PER_MPS * vx;
     }
 
     chassis_update(&g_chassis, vx, vy, wz, APP_CONTROL_PERIOD_S);

@@ -36,12 +36,13 @@
 #define CHASSIS_CURRENT_LIMIT_A 10.0f
 /** 车体线加速度上限，m/s^2。放开限制，靠电流上限兜底。 */
 #define CHASSIS_LINEAR_ACCEL_MPS2 30.0f
-/** 车体角加速度上限，rad/s^2。放开限制，靠电流上限兜底。 */
-#define CHASSIS_ANGULAR_ACCEL_RPS2 200.0f
+/** 车体角加速度上限，rad/s^2。原 200 太猛：转向起步瞬间四轮目标一起跳到高速，
+ *  前馈把 J·ω̇ 全给出来，手感就是"一冲"。降到 80 后满舵约 0.15 s 到位。 */
+#define CHASSIS_ANGULAR_ACCEL_RPS2 80.0f
 /** 减速时的车体线减速度上限，m/s^2。 */
 #define CHASSIS_LINEAR_DECEL_MPS2 40.0f
 /** 减速时的车体角减速度上限，rad/s^2。 */
-#define CHASSIS_ANGULAR_DECEL_RPS2 300.0f
+#define CHASSIS_ANGULAR_DECEL_RPS2 120.0f
 
 /* 主动制动：目标归零、轮子还在转的时候，用**恒定电流**反向制动。
  * 恒定电流 = 恒定转矩 = 恒定减速度，转速随时间线性下降；
