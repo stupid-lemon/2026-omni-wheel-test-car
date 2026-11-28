@@ -53,6 +53,10 @@
 #define CHASSIS_BRAKE_EXIT_DEG_S 40.0f
 /** 制动电流，A（按整车惯量调，太大容易在停止瞬间反向冲一下）。 */
 #define CHASSIS_BRAKE_CURRENT_A 2.5f
+/** 1 = 制动电流按该轮实测摩擦补齐；0 = 四轮一律 2.5 A。
+ *  四轮摩擦实测差 33%（i_c 0.273~0.363 A），一律 2.5 A 时摩擦小的轮刹得凶、
+ *  摩擦大的轮刹得软，减速度不一致，停车瞬间车身会往一侧甩。 */
+#define CHASSIS_BRAKE_FRICTION_ENABLE 1
 /** 静止摩擦力补偿，A。0 表示关闭；低速爬不动时给 0.2~0.4，别太大否则会蠕动。
  *  已被下面的逐轮摩擦前馈取代，保留是为了能单独 A/B 对比。 */
 #define CHASSIS_FRICTION_FF_A 0.0f
@@ -429,8 +433,15 @@ void chassis_update(chassis_t *chassis, float vx, float vy, float wz, float dt) 
     float current = 0.0f;
     float ff = 0.0f;
     if (chassis->enabled && standstill && spinning) {
-      const float brake = CHASSIS_BRAKE_CURRENT_A;
-      current = (measurement > 0.0f) ? -brake : brake;
+      /* 制动电流 = 基准 + 该轮当前转速下的摩擦。四轮实测摩擦差 33%
+       * （i_c 0.273~0.363 A），原来四轮一律 2.5 A：摩擦小的轮刹得凶、
+       * 摩擦大的轮刹得软，停车瞬间车身会甩一下。按表补齐后四轮减速度一致。 */
+      const float brakeDir = (measurement > 0.0f) ? -1.0f : 1.0f;
+      float brake = CHASSIS_BRAKE_CURRENT_A;
+#if CHASSIS_BRAKE_FRICTION_ENABLE
+      brake += ff_frictionCurrent(i, speedAbs);
+#endif
+      current = brakeDir * brake;
       pid_reset(&chassis->pid[i], 0.0f);
       current = clamp(current, -chassis_limit(i), chassis_limit(i));
     } else if (chassis->enabled && (fabsf(target) > 1.0f || spinning)) {
