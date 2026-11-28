@@ -69,6 +69,9 @@ typedef struct chassis {
   float targetDegS[CHASSIS_WHEEL_COUNT];
   float velocityDegS[CHASSIS_WHEEL_COUNT];
   float currentA[CHASSIS_WHEEL_COUNT];
+  float ffPrevTarget[CHASSIS_WHEEL_COUNT]; /**< 上一周期目标，用来估目标角加速度。 */
+  float ffAccel[CHASSIS_WHEEL_COUNT];      /**< 低通后的目标角加速度，deg/s²。 */
+  float ffCurrentA[CHASSIS_WHEEL_COUNT];   /**< 本周期前馈电流，A（诊断用）。 */
   float vx;
   float vy;
   float wz;

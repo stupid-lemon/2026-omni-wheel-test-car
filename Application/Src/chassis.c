@@ -52,10 +52,56 @@
 #define CHASSIS_BRAKE_EXIT_DEG_S 40.0f
 /** 制动电流，A（按整车惯量调，太大容易在停止瞬间反向冲一下）。 */
 #define CHASSIS_BRAKE_CURRENT_A 2.5f
-/** 静止摩擦力补偿，A。0 表示关闭；低速爬不动时给 0.2~0.4，别太大否则会蠕动。 */
+/** 静止摩擦力补偿，A。0 表示关闭；低速爬不动时给 0.2~0.4，别太大否则会蠕动。
+ *  已被下面的逐轮摩擦前馈取代，保留是为了能单独 A/B 对比。 */
 #define CHASSIS_FRICTION_FF_A 0.0f
 /** 1 = 四轮反馈缺一个就整车停车；0 = 缺的轮子输出 0，其余照常（只用于缺件调试）。 */
 #define CHASSIS_REQUIRE_ALL_WHEELS 1
+
+/* ======================= 摩擦/惯量前馈（台架实测） =======================
+ * 2026-11-28 在架空的台架上用 chassis_ident 跑完 t1/t2/t3/t4 测出来的。
+ *   I_ff = 摩擦表(|目标转速|)·sign(目标) + J·ω̇
+ * 摩擦表是 16 个转速点的稳态电流（正反两方向取平均），直接查表插值，
+ * 因为实测曲线不是直线：低速段电流涨得快、高速段几乎平（i_c+βω 拟合 R² 只有 0.6~0.85，
+ * 换成 a+b√ω 能到 0.81~0.95，索性直接用实测点）。
+ * 惯量项用"目标"的角加速度，不构成反馈环；J 取四轮中位数，实测 4.73~4.96e-4。 */
+#define CHASSIS_FF_ENABLE 1
+/** 转动惯量系数，A/(deg/s^2)。四轮 t3 阶跃法：4.73 / 4.82 / 4.88 / 4.96 e-4。 */
+#define CHASSIS_FF_J_A_PER_DEG_S2 4.80e-4f
+/** 加速度前馈的一阶低通时间常数，秒。目标分段跳变时不至于让电流跟着跳。 */
+#define CHASSIS_FF_ACCEL_TAU_S 0.005f
+/** 摩擦表点数。 */
+#define CHASSIS_FF_POINTS 18U
+/** 摩擦表横轴：轮速，deg/s。 */
+static const float s_ffSpeed[CHASSIS_FF_POINTS] = {0.0f,   50.0f,  100.0f, 150.0f, 200.0f, 300.0f,
+                                                   450.0f, 600.0f, 800.0f, 1000.0f, 1300.0f, 1600.0f,
+                                                   2000.0f, 2400.0f, 2800.0f, 3200.0f, 3500.0f, 4000.0f};
+/** 摩擦表纵轴：维持该转速需要的电流，A。行序 A/B/C/D。 */
+static const float s_ffCurrent[CHASSIS_WHEEL_COUNT][CHASSIS_FF_POINTS] = {
+    /* A 正前 */ {0.205f, 0.205f, 0.227f, 0.253f, 0.279f, 0.305f, 0.356f, 0.380f, 0.416f,
+                  0.450f, 0.473f, 0.475f, 0.467f, 0.460f, 0.451f, 0.469f, 0.485f, 0.485f},
+    /* B 正右 */ {0.195f, 0.195f, 0.221f, 0.251f, 0.279f, 0.324f, 0.376f, 0.417f, 0.458f,
+                  0.491f, 0.525f, 0.552f, 0.566f, 0.571f, 0.620f, 0.601f, 0.607f, 0.607f},
+    /* C 正后 */ {0.220f, 0.220f, 0.231f, 0.248f, 0.267f, 0.289f, 0.326f, 0.362f, 0.394f,
+                  0.416f, 0.440f, 0.462f, 0.480f, 0.475f, 0.483f, 0.513f, 0.539f, 0.539f},
+    /* D 正左 */ {0.261f, 0.261f, 0.290f, 0.318f, 0.347f, 0.392f, 0.439f, 0.478f, 0.535f,
+                  0.588f, 0.614f, 0.616f, 0.636f, 0.644f, 0.661f, 0.679f, 0.699f, 0.699f},
+};
+
+/** 按转速查该轮需要的摩擦电流，A。表外线性保持。 */
+static float ff_frictionCurrent(unsigned wheel, float speedDegS) {
+  const float *tab = s_ffCurrent[wheel];
+  if (speedDegS <= s_ffSpeed[0])
+    return tab[0];
+  for (unsigned i = 1U; i < CHASSIS_FF_POINTS; ++i) {
+    if (speedDegS <= s_ffSpeed[i]) {
+      const float span = s_ffSpeed[i] - s_ffSpeed[i - 1U];
+      const float k = (speedDegS - s_ffSpeed[i - 1U]) / span;
+      return tab[i - 1U] + (tab[i] - tab[i - 1U]) * k;
+    }
+  }
+  return tab[CHASSIS_FF_POINTS - 1U];
+}
 
 /* ============================ 三、派生常量 ============================ */
 
@@ -220,6 +266,10 @@ void chassis_start(chassis_t *chassis) {
     pid_reset(&chassis->pid[i], 0.0f);
     chassis->targetDegS[i] = 0.0f;
     chassis->currentA[i] = 0.0f;
+    /* 前馈状态一起清：否则上一次停机时残留的加速度会让重启第一拍就多给电流。 */
+    chassis->ffPrevTarget[i] = 0.0f;
+    chassis->ffAccel[i] = 0.0f;
+    chassis->ffCurrentA[i] = 0.0f;
   }
   chassis->vx = 0.0f;
   chassis->vy = 0.0f;
@@ -238,6 +288,9 @@ void chassis_stop(chassis_t *chassis) {
     pid_reset(&chassis->pid[i], 0.0f);
     chassis->targetDegS[i] = 0.0f;
     chassis->currentA[i] = 0.0f;
+    chassis->ffPrevTarget[i] = 0.0f;
+    chassis->ffAccel[i] = 0.0f;
+    chassis->ffCurrentA[i] = 0.0f;
     if (chassis->readyMask & (unsigned char)(1U << i))
       motor_dji_setCurrent(&chassis->motor[i], 0.0f);
   }
@@ -259,6 +312,9 @@ void chassis_update(chassis_t *chassis, float vx, float vy, float wz, float dt) 
     for (unsigned i = 0; i < CHASSIS_WHEEL_COUNT; ++i) {
       chassis->targetDegS[i] = 0.0f;
       chassis->currentA[i] = 0.0f;
+      chassis->ffPrevTarget[i] = 0.0f;
+      chassis->ffAccel[i] = 0.0f;
+      chassis->ffCurrentA[i] = 0.0f;
     }
     chassis->vx = 0.0f;
     chassis->vy = 0.0f;
@@ -370,14 +426,28 @@ void chassis_update(chassis_t *chassis, float vx, float vy, float wz, float dt) 
     }
     const bool spinning = (chassis->brakeMask & brakeBit) != 0U;
     float current = 0.0f;
+    float ff = 0.0f;
     if (chassis->enabled && standstill && spinning) {
       const float brake = CHASSIS_BRAKE_CURRENT_A;
       current = (measurement > 0.0f) ? -brake : brake;
       pid_reset(&chassis->pid[i], 0.0f);
       current = clamp(current, -chassis_limit(i), chassis_limit(i));
     } else if (chassis->enabled && (fabsf(target) > 1.0f || spinning)) {
-      current = pid_step(&chassis->pid[i], target, measurement, dt);
-      /* 静止摩擦力补偿：低速段给一点固定电流，方向跟随目标。 */
+      /* 前馈：摩擦项按目标转速查表，惯量项用目标的角加速度。
+       * 两项都只看目标值，不构成反馈环；它把 PID 积分在起步时该垫的那部分电流提前给出来，
+       * 四轮起步/换向才能对齐（实测四轮启动摩擦 0.35~0.88 A，差 2.5 倍）。 */
+#if CHASSIS_FF_ENABLE
+      {
+        const float rawAccel = (target - chassis->ffPrevTarget[i]) / dt;
+        const float alpha = dt / (CHASSIS_FF_ACCEL_TAU_S + dt);
+        chassis->ffAccel[i] += (rawAccel - chassis->ffAccel[i]) * alpha;
+        const float dir = (target >= 0.0f) ? 1.0f : -1.0f;
+        ff = dir * ff_frictionCurrent(i, fabsf(target)) + CHASSIS_FF_J_A_PER_DEG_S2 * chassis->ffAccel[i];
+      }
+#endif
+      const float pidOut = pid_step(&chassis->pid[i], target, measurement, dt);
+      current = pidOut + ff;
+      /* 静止摩擦力补偿（老的手工常量，默认 0，留着做 A/B 对比）。 */
       if (CHASSIS_FRICTION_FF_A > 0.0f) {
         if (target > 1.0f)
           current += CHASSIS_FRICTION_FF_A;
@@ -387,8 +457,11 @@ void chassis_update(chassis_t *chassis, float vx, float vy, float wz, float dt) 
       current = clamp(current, -chassis_limit(i), chassis_limit(i));
     } else {
       pid_reset(&chassis->pid[i], 0.0f);
+      chassis->ffAccel[i] = 0.0f;
     }
 
+    chassis->ffCurrentA[i] = ff;
+    chassis->ffPrevTarget[i] = target;
     chassis->currentA[i] = current;
     motor_dji_setCurrent(&chassis->motor[i], current);
   }
