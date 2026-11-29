@@ -8,3 +8,5 @@ MDK-ARM/*
 
 .vscode/
 .idea/
+__pycache__/
+*.pyc

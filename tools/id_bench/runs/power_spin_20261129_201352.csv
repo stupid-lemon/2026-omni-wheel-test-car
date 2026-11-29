@@ -1,0 +1,5 @@
+﻿step,kind,setpoint,unit,wall_t0,wall_t1,wall_clock,board_t0,board_t1,tel_cmd_sum_a,tel_vel_deg_s,tel_frames,meter_current_a,bus_voltage_v,meter_power_w
+1,spin,30.0,rpm,3.464,6.777,20:13:24,100.908,104.228,0.0,0.0,166,,23.8,
+2,spin,60.0,rpm,11.004,14.283,20:13:31,108.448,111.728,0.0,0.0,164,,23.8,
+3,spin,90.0,rpm,18.981,22.279,20:13:39,116.428,119.728,0.0,0.0,165,,23.8,
+4,spin,120.0,rpm,27.601,30.929,20:13:48,125.048,128.388,0.0,0.0,167,,23.8,
