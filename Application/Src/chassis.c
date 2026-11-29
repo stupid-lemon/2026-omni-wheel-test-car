@@ -36,13 +36,12 @@
 #define CHASSIS_CURRENT_LIMIT_A 10.0f
 /** 车体线加速度上限，m/s^2。放开限制，靠电流上限兜底。 */
 #define CHASSIS_LINEAR_ACCEL_MPS2 30.0f
-/** 车体角加速度上限，rad/s^2。原 200 太猛：转向起步瞬间四轮目标一起跳到高速，
- *  前馈把 J·ω̇ 全给出来，手感就是"一冲"。降到 80 后满舵约 0.15 s 到位。 */
-#define CHASSIS_ANGULAR_ACCEL_RPS2 80.0f
+/** 车体角加速度上限，rad/s^2。放开限制，靠电流上限兜底。 */
+#define CHASSIS_ANGULAR_ACCEL_RPS2 200.0f
 /** 减速时的车体线减速度上限，m/s^2。 */
 #define CHASSIS_LINEAR_DECEL_MPS2 40.0f
 /** 减速时的车体角减速度上限，rad/s^2。 */
-#define CHASSIS_ANGULAR_DECEL_RPS2 120.0f
+#define CHASSIS_ANGULAR_DECEL_RPS2 300.0f
 
 /* 主动制动：目标归零、轮子还在转的时候，用**恒定电流**反向制动。
  * 恒定电流 = 恒定转矩 = 恒定减速度，转速随时间线性下降；
@@ -53,10 +52,6 @@
 #define CHASSIS_BRAKE_EXIT_DEG_S 40.0f
 /** 制动电流，A（按整车惯量调，太大容易在停止瞬间反向冲一下）。 */
 #define CHASSIS_BRAKE_CURRENT_A 2.5f
-/** 1 = 制动电流按该轮实测摩擦补齐；0 = 四轮一律 2.5 A。
- *  四轮摩擦实测差 33%（i_c 0.273~0.363 A），一律 2.5 A 时摩擦小的轮刹得凶、
- *  摩擦大的轮刹得软，减速度不一致，停车瞬间车身会往一侧甩。 */
-#define CHASSIS_BRAKE_FRICTION_ENABLE 1
 /** 静止摩擦力补偿，A。0 表示关闭；低速爬不动时给 0.2~0.4，别太大否则会蠕动。
  *  已被下面的逐轮摩擦前馈取代，保留是为了能单独 A/B 对比。 */
 #define CHASSIS_FRICTION_FF_A 0.0f
@@ -264,6 +259,13 @@ static void chassis_registerOnline(chassis_t *chassis) {
   }
 }
 
+bool chassis_poll(chassis_t *chassis) {
+  if (!chassis)
+    return false;
+  chassis_registerOnline(chassis);
+  return chassis_isReady(chassis);
+}
+
 void chassis_start(chassis_t *chassis) {
   if (!chassis)
     debug_panic("chassis start null");
@@ -433,15 +435,8 @@ void chassis_update(chassis_t *chassis, float vx, float vy, float wz, float dt) 
     float current = 0.0f;
     float ff = 0.0f;
     if (chassis->enabled && standstill && spinning) {
-      /* 制动电流 = 基准 + 该轮当前转速下的摩擦。四轮实测摩擦差 33%
-       * （i_c 0.273~0.363 A），原来四轮一律 2.5 A：摩擦小的轮刹得凶、
-       * 摩擦大的轮刹得软，停车瞬间车身会甩一下。按表补齐后四轮减速度一致。 */
-      const float brakeDir = (measurement > 0.0f) ? -1.0f : 1.0f;
-      float brake = CHASSIS_BRAKE_CURRENT_A;
-#if CHASSIS_BRAKE_FRICTION_ENABLE
-      brake += ff_frictionCurrent(i, speedAbs);
-#endif
-      current = brakeDir * brake;
+      const float brake = CHASSIS_BRAKE_CURRENT_A;
+      current = (measurement > 0.0f) ? -brake : brake;
       pid_reset(&chassis->pid[i], 0.0f);
       current = clamp(current, -chassis_limit(i), chassis_limit(i));
     } else if (chassis->enabled && (fabsf(target) > 1.0f || spinning)) {
@@ -486,6 +481,11 @@ void chassis_getTelemetry(const chassis_t *chassis, chassis_telemetry_t *out) {
     out->targetDegS[i] = chassis->targetDegS[i];
     out->velocityDegS[i] = chassis->velocityDegS[i];
     out->currentA[i] = chassis->currentA[i];
+    /* 反馈电流只给上位机做诊断：C620 的 ±16384 对应 ±20 A。未登记的槽没有反馈结构。 */
+    if ((chassis->readyMask & (unsigned char)(1U << i)) && chassis->motor[i].feedback)
+      out->feedbackCurrentA[i] = (float)chassis->motor[i].feedback->current * (20.0f / 16384.0f);
+    else
+      out->feedbackCurrentA[i] = 0.0f;
   }
   out->vx = chassis->vx;
   out->vy = chassis->vy;

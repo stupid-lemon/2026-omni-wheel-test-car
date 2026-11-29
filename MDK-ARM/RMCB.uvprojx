@@ -2049,6 +2049,11 @@
               <FileType>1</FileType>
               <FilePath>../Application/Src/chassis.c</FilePath>
             </File>
+            <File>
+              <FileName>chassis_ident.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Application/Src/chassis_ident.c</FilePath>
+            </File>
           </Files>
         </Group>
       </Groups>

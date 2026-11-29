@@ -6,6 +6,8 @@
 
 #include "bsp/usb.h"
 #include "chassis.h"
+#include "chassis_ident.h"
+#include "core/dwt.h"
 #include "core/os.h"
 #include "core/watchdog.h"
 #include "device/led.h"
@@ -25,15 +27,8 @@
 
 /** 满舵对应的车体速度。真正的保护在 chassis.c 的轮速上限，这里只调手感。 */
 #define APP_MAX_LINEAR_MPS 4.0f
-/** 满舵角速度；原 22 rad/s（单轮约 3530 deg/s）实测"转得太快、有冲感"，
- *  降到 12 rad/s ≈ 1.9 转/秒，单轮约 1930 deg/s。 */
-#define APP_MAX_ANGULAR_RPS 12.0f
-/** 转向摇杆曲线：三次项权重。0=线性，1=纯三次。0.55 让小舵更细腻、满舵不缩水。 */
-#define APP_TURN_EXPO 0.55f
-/** 前进偏航微调，rad/s per (m/s)：补偿机械性右偏，只随前进速度生效、停车不转。
- *  符号：wz>0 = 左转（四轮同向正转，力矩 τ_z>0 逆时针），所以右偏要给负值。
- *  -0.02 对应 1 m/s 时每秒纠正约 1.15°；实测 3 m 偏 20 cm 约 3.8°，先给这个量级再微调。 */
-#define APP_YAW_TRIM_PER_MPS (-0.02f)
+/** 满舵角速度；22 rad/s 时单轮约 3530 deg/s，正好是 14:1 电机的物理上限。 */
+#define APP_MAX_ANGULAR_RPS 22.0f
 /** 摇杆死区。 */
 #define APP_DEADBAND 0.05f
 /** 使能前要求三路摇杆回中的阈值，略大于死区，防止上电窜车。 */
@@ -41,9 +36,8 @@
 /** 控制周期，ms；须明显小于 MOTOR_DJI_COMMAND_TIMEOUT_MS(20 ms)。 */
 #define APP_CONTROL_PERIOD_MS 2U
 #define APP_CONTROL_PERIOD_S ((float)APP_CONTROL_PERIOD_MS / 1000.0f)
-/** 遥测分频：2 ms × 10 = 50 Hz。 */
+/** 遥控模式的回传分频：2 ms × 10 = 50 Hz（辨识模式不分频，500 Hz）。 */
 #define APP_TELEMETRY_DIVIDER 10U
-#define APP_TELEMETRY_CHANNELS 16U
 /** 缺电调时状态灯的闪烁半周期，ms。 */
 #define APP_LAMP_BLINK_MS 250U
 
@@ -75,18 +69,13 @@ static void lamp_write(uint8_t r, uint8_t g, uint8_t b, float level) {
   led_setColor(r, g, b, level);
 }
 
-/** 死区内为 0，死区外把剩余行程拉伸到 [-1, 1]。 */
-static float stick_unit(float channel) {
+/** 死区内为 0，死区外把剩余行程线性拉伸到满量程。 */
+static float stick_axis(float channel, float fullScale) {
   if (channel > APP_DEADBAND)
-    return (channel - APP_DEADBAND) / (1.0f - APP_DEADBAND);
+    return (channel - APP_DEADBAND) / (1.0f - APP_DEADBAND) * fullScale;
   if (channel < -APP_DEADBAND)
-    return (channel + APP_DEADBAND) / (1.0f - APP_DEADBAND);
+    return (channel + APP_DEADBAND) / (1.0f - APP_DEADBAND) * fullScale;
   return 0.0f;
-}
-
-/** 三次曲线：小幅更细腻、大幅仍到满量程。expo=0 线性，expo=1 纯三次。 */
-static float stick_shape(float unit, float expo) {
-  return unit * (1.0f - expo) + expo * unit * unit * unit;
 }
 
 /** 三路摇杆是否都在使能阈值内。 */
@@ -98,27 +87,37 @@ static bool sticks_centered(const float raw[3]) {
   return true;
 }
 
-/** 按 JustFloat 帧发送 16 路遥测：USB CDC 接电脑，VOFA+ 选串口即可。 */
-static void telemetry_send(const float raw[3]) {
-  float values[APP_TELEMETRY_CHANNELS];
-  values[0] = raw[0];
-  values[1] = raw[1];
-  values[2] = raw[2];
+/**
+ * 回传帧：A5 5A + 15 个 float32（小端）+ 1 字节异或校验 = 63 字节，正好一个 USB 全速包。
+ *
+ * 通道：0 t_ms  1 t_us余  2..5 四轮实测速度  6..9 四轮命令电流
+ *       10..13 四轮反馈电流  14 模式码
+ *
+ * 时基取 dwt_getUs()：1 ms 的 tick 分辨率对"2 ms 采样间隔求导"来说太粗（±25%），
+ * 这里把毫秒和毫秒内微秒分成两路发，上位机拼回来就是微秒级时间戳。
+ */
+static void telemetry_send(void) {
+  float values[CHASSIS_IDENT_TELEMETRY_CHANNELS];
+  const uint64_t us = dwt_getUs();
+  values[0] = (float)(us / 1000U);
+  values[1] = (float)(us % 1000U);
   for (unsigned i = 0; i < CHASSIS_WHEEL_COUNT; ++i) {
-    values[3U + i] = g_chassisTelemetry.targetDegS[i];
-    values[7U + i] = g_chassisTelemetry.velocityDegS[i];
-    values[11U + i] = g_chassisTelemetry.currentA[i];
+    values[2U + i] = g_chassisTelemetry.velocityDegS[i];
+    values[6U + i] = g_chassisTelemetry.currentA[i];
+    values[10U + i] = g_chassisTelemetry.feedbackCurrentA[i];
+    values[14U + i] = g_chassisTelemetry.targetDegS[i];
   }
-  values[15] = g_chassisTelemetry.feedbackValid ? 1.0f : 0.0f;
+  values[18] = (float)(unsigned)chassis_ident_mode();
 
-  uint8_t frame[APP_TELEMETRY_CHANNELS * 4U + 4U];
-  for (unsigned i = 0; i < APP_TELEMETRY_CHANNELS; ++i) {
-    memcpy(&frame[i * 4U], &values[i], sizeof(float));
+  uint8_t frame[CHASSIS_IDENT_FRAME_BYTES];
+  frame[0] = 0xA5U;
+  frame[1] = 0x5AU;
+  memcpy(&frame[2], values, sizeof(values));
+  uint8_t checksum = 0U;
+  for (unsigned i = 0; i < sizeof(values); ++i) {
+    checksum ^= frame[2U + i];
   }
-  frame[APP_TELEMETRY_CHANNELS * 4U + 0U] = 0x00U;
-  frame[APP_TELEMETRY_CHANNELS * 4U + 1U] = 0x00U;
-  frame[APP_TELEMETRY_CHANNELS * 4U + 2U] = 0x80U;
-  frame[APP_TELEMETRY_CHANNELS * 4U + 3U] = 0x7FU;
+  frame[CHASSIS_IDENT_FRAME_BYTES - 1U] = checksum;
   (void)usb_write(frame, sizeof(frame));
 }
 
@@ -131,6 +130,7 @@ static void chassis_task(void *argument) {
 
   /* 不会阻塞：缺电调时循环照常跑，只是不出力；补上线后自动恢复。 */
   chassis_init(&g_chassis);
+  chassis_ident_init(&g_chassis);
 
   bool running = false;
   unsigned telemetryTick = 0U;
@@ -149,33 +149,58 @@ static void chassis_task(void *argument) {
       raw[2] = s_receiver.channel4; /* 转向（wz） */
     }
 
-    /* 四轮齐、遥控在线、摇杆回中才使能；离线或掉轮立即撤销输出。 */
-    if (!running && online && chassis_isReady(&g_chassis)) {
-      if (sticks_centered(raw)) {
-        chassis_start(&g_chassis);
-        running = true;
-      }
-    } else if (running && !online) {
-      chassis_stop(&g_chassis);
+    /* 辨识模式绕过 chassis_update，所以这里自己补齐还没登记的电调。 */
+    (void)chassis_poll(&g_chassis);
+
+    /* 解析上位机命令、急停、死手开关；ARM 后由它直接驱动四轮。 */
+    chassis_ident_poll(&g_chassis, APP_CONTROL_PERIOD_S, raw, online);
+
+    if (chassis_ident_isActive()) {
+      /* 上位机接管期间不走遥控链路；交还时 running 已复位，会重新等摇杆回中再使能。 */
       running = false;
+    } else {
+      /* 四轮齐、遥控在线、摇杆回中才使能；离线或掉轮立即撤销输出。 */
+      if (!running && online && chassis_isReady(&g_chassis)) {
+        if (sticks_centered(raw)) {
+          chassis_start(&g_chassis);
+          running = true;
+        }
+      } else if (running && !online) {
+        chassis_stop(&g_chassis);
+        running = false;
+      }
+
+      float vx = 0.0f;
+      float vy = 0.0f;
+      float wz = 0.0f;
+      if (running) {
+        vx = stick_axis(raw[1], APP_MAX_LINEAR_MPS) * APP_SIGN_VX;
+        vy = stick_axis(raw[0], APP_MAX_LINEAR_MPS) * APP_SIGN_VY;
+        wz = stick_axis(raw[2], APP_MAX_ANGULAR_RPS) * APP_SIGN_WZ;
+      }
+
+      chassis_update(&g_chassis, vx, vy, wz, APP_CONTROL_PERIOD_S);
     }
 
-    float vx = 0.0f;
-    float vy = 0.0f;
-    float wz = 0.0f;
-    if (running) {
-      vx = stick_unit(raw[1]) * APP_MAX_LINEAR_MPS * APP_SIGN_VX;
-      vy = stick_unit(raw[0]) * APP_MAX_LINEAR_MPS * APP_SIGN_VY;
-      wz = stick_shape(stick_unit(raw[2]), APP_TURN_EXPO) * APP_MAX_ANGULAR_RPS * APP_SIGN_WZ;
-      /* 机械性航向偏置：只跟前进速度成比例，静止不会自己转。 */
-      wz += APP_YAW_TRIM_PER_MPS * vx;
-    }
-
-    chassis_update(&g_chassis, vx, vy, wz, APP_CONTROL_PERIOD_S);
     chassis_getTelemetry(&g_chassis, &g_chassisTelemetry);
 
-    /* 状态灯：蓝=遥控离线，彩色闪烁=在等某台电调，黄=等摇杆回中，红=反馈不全，绿=可跑。 */
-    if (!online) {
+    /* 状态灯：紫=上位机接管，蓝=遥控离线，彩色闪烁=在等某台电调，黄=等摇杆回中，
+     *         红=反馈不全，绿=可跑。 */
+    if (chassis_ident_isActive()) {
+      if (chassis_ident_mode() == CHASSIS_IDENT_MODE_SPOT) {
+        /* 单轮点动：沿用"等电调"那套颜色标出正在转的是哪一轮（A红 B绿 C蓝 D白）。 */
+        static const uint8_t spotColor[CHASSIS_WHEEL_COUNT][3] = {
+            {255U, 0U, 0U},
+            {0U, 255U, 0U},
+            {0U, 0U, 255U},
+            {255U, 255U, 255U}};
+        const unsigned w = chassis_ident_spotWheel();
+        lamp_write(spotColor[w][0], spotColor[w][1], spotColor[w][2], 0.35f);
+      } else {
+        const bool outputting = chassis_ident_mode() != CHASSIS_IDENT_MODE_IDLE;
+        lamp_write(200U, 0U, 255U, outputting ? 0.35f : 0.12f);
+      }
+    } else if (!online) {
       lamp_write(0U, 0U, 255U, 0.25f);
     } else if (!g_chassisTelemetry.ready) {
       static const uint8_t waitColor[CHASSIS_WHEEL_COUNT][3] = {
@@ -197,9 +222,11 @@ static void chassis_task(void *argument) {
       lamp_write(0U, 255U, 0U, 0.25f);
     }
 
-    if (++telemetryTick >= APP_TELEMETRY_DIVIDER) {
+    /* 辨识模式 500 Hz 全速回传，遥控模式 50 Hz。 */
+    const unsigned divider = chassis_ident_isActive() ? 1U : APP_TELEMETRY_DIVIDER;
+    if (++telemetryTick >= divider) {
       telemetryTick = 0U;
-      telemetry_send(raw);
+      telemetry_send();
     }
 
     os_delayUntil(next);

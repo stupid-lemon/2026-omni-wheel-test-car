@@ -53,6 +53,7 @@ typedef struct {
   float targetDegS[CHASSIS_WHEEL_COUNT];   /**< 解算后的轮速目标，deg/s。 */
   float velocityDegS[CHASSIS_WHEEL_COUNT]; /**< 实测轮速，deg/s。 */
   float currentA[CHASSIS_WHEEL_COUNT];     /**< 实际下发的电流，A。 */
+  float feedbackCurrentA[CHASSIS_WHEEL_COUNT]; /**< 电调回报的电流，A（C620 按 ±16384=±20 A 换算）。 */
   float vx;                                /**< 斜坡后的车体前进速度，m/s。 */
   float vy;                                /**< 斜坡后的车体左移速度，m/s。 */
   float wz;                                /**< 斜坡后的车体角速度，rad/s。 */
@@ -91,6 +92,13 @@ void chassis_init(chassis_t *chassis);
 
 /** 四台电调是否都已登记。未登记时 update 不会输出电流。 */
 bool chassis_isReady(const chassis_t *chassis);
+
+/**
+ * 只补齐还没登记的电调，不做解算、不写电流。
+ * 给绕过 chassis_update() 的模式（辨识 / 阶跃测试）用，保证 motor[] 与 pid[] 已就绪。
+ * @return 四台是否都已登记。
+ */
+bool chassis_poll(chassis_t *chassis);
 
 /** 使能输出：清零斜坡与 PID 历史。 */
 void chassis_start(chassis_t *chassis);
